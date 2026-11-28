@@ -58,7 +58,7 @@ function answerQuestion(question, { products, sales, report, month }) {
     return 'Open Profit reports in the left sidebar. Use the month controls to choose a reporting period. Choose Export CSV to download the sales details for that month.';
   }
   if (q.includes('price') && (q.includes('how') || q.includes('calculat') || q.includes('suggest') || q.includes('sell'))) {
-    return 'Open Inventory and add or edit a product. Enter the buy price, desired profit per kept sale, commission (15% by default), GST, delivery, packaging, additional spend, customer return rate, good/damaged return split, and return shipping. The calculator assumes the selling price includes GST, estimates refunded orders and return costs, then raises the price enough to reach your target profit on kept sales. The suggestion updates as you edit; choose Use suggested selling price to apply it.';
+    return 'Open Inventory and add or edit a product. Enter the buy price, desired profit per kept sale, commission (15% by default), GST, delivery, packaging, additional spend, customer return rate, good/damaged return split, and return shipping. The calculator assumes the selling price includes GST, charges commission on the full selling price plus 18% GST on commission and delivery, estimates refunded orders and return costs, then raises the price enough to reach your target profit on kept sales. The suggestion updates as you edit; choose Use suggested selling price to apply it.';
   }
   if (q.includes('desired profit')) {
     return 'Desired profit is the amount you want to keep on each sale that is not returned. The price calculator works backward from that target after GST, commission, delivery, packaging, additional spend, and expected returns.';
