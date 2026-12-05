@@ -20,6 +20,7 @@ const invoiceItemSchema = new mongoose.Schema({
 // Invoices keep a snapshot of the seller, buyer, and prices so later edits never change an issued bill.
 const invoiceSchema = new mongoose.Schema({
   invoiceNumber: { type: String, required: true, unique: true },
+  billType: { type: String, enum: ['gst', 'plain'], default: 'gst' },
   sale: { type: mongoose.Schema.Types.ObjectId, ref: 'Sale', default: null },
   saleNumber: { type: String, default: '' },
   invoiceDate: { type: Date, required: true },

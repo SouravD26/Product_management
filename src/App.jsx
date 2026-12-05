@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import logoUrl from './assets/logobr.png';
 import DashboardChatbot from './DashboardChatbot.jsx';
-import { BillForm, CustomerForm, InvoiceForm, InvoiceView, Invoices, SettingsForm } from './Invoices.jsx';
+import { BillForm, CustomerForm, InvoiceForm, InvoiceView, Invoices, PlainBillForm, SettingsForm } from './Invoices.jsx';
 import { api, dateLabel, money, optimizeProductImage } from './shared.js';
+import { FEE_GST, num, priceBreakdown, suggestedSellingPrice } from '../shared/pricing.js';
 import './calendar.css';
 import {
   Activity, ArrowDownRight, ArrowLeft, ArrowRight, ArrowUpRight, Boxes, CalendarDays,
-  Check, ChevronDown, FileText, ChevronLeft, ChevronRight, CircleHelp, Download, Ellipsis,
+  Check, ChevronDown, FileText, ChevronLeft, ChevronRight, Download, Ellipsis,
   LayoutDashboard, LoaderCircle, Package, Pencil, Plus, Search, Settings2, ShoppingBag,
-  ShoppingCart, Sparkles, TrendingUp, Trash2, Truck, Undo2, X,
+  ShoppingCart, TrendingUp, Trash2, Truck, Undo2, X,
 } from 'lucide-react';
 
 const stockGroupKey = (product) => String(product.stockGroupId || product._id);
@@ -20,49 +21,8 @@ const uniqueStockProducts = (products) => {
   });
   return [...groups.values()];
 };
-// Marketplace pricing, the way Indian seller calculators (Flipkart/Meesho/Amazon) work:
-// - selling price (SP) is what the customer pays, GST-inclusive
-// - commission is charged on the full SP; the marketplace adds 18% GST on its commission and delivery fee
-// - the seller remits output GST = SP × gst / (100 + gst)
-// - returned orders: no sale, commission refunded, forward delivery + packaging + other spend are lost,
-//   return shipping is charged, and damaged returns also lose the product cost.
-const FEE_GST = 0.18;
-const num = (v) => Number(v) || 0;
-const pricingInputs = (product) => {
-  const returns = Math.min(1, Math.max(0, num(product.customerReturnRate) / 100));
-  const good = Math.max(0, product.goodReturnRate === '' || product.goodReturnRate == null ? 100 : num(product.goodReturnRate));
-  const damaged = Math.max(0, num(product.damagedReturnRate));
-  const goodShare = good + damaged > 0 ? good / (good + damaged) : 1;
-  const commission = Math.min(1, Math.max(0, num(product.commissionRate ?? 15) / 100));
-  const gst = Math.max(0, num(product.gstRate) / 100);
-  return { returns, goodShare, commission, gst, buy: num(product.buyPrice), delivery: num(product.deliveryFee), packaging: num(product.packagingCost), additional: num(product.additionalCost), returnShipping: num(product.returnShippingCost) };
-};
-// Full per-order breakdown at a given selling price.
-const priceBreakdown = (product, sellingPrice) => {
-  const f = pricingInputs(product);
-  const sp = num(sellingPrice);
-  const gstAmount = sp * f.gst / (1 + f.gst);
-  const commission = sp * f.commission;
-  const feeGst = (commission + f.delivery) * FEE_GST;
-  const settlement = sp - commission - f.delivery - feeGst;
-  const keptProfit = settlement - gstAmount - f.buy - f.packaging - f.additional;
-  const returnLoss = f.delivery * (1 + FEE_GST) + f.packaging + f.additional + f.returnShipping + f.buy * (1 - f.goodShare);
-  const expectedProfit = (1 - f.returns) * keptProfit - f.returns * returnLoss;
-  return { sp, gstAmount, commission, feeGst, delivery: f.delivery, settlement, buy: f.buy, packaging: f.packaging, additional: f.additional, keptProfit, returnLoss, returns: f.returns, expectedProfit, expectedPerKept: f.returns < 1 ? expectedProfit / (1 - f.returns) : 0, margin: sp > 0 ? keptProfit / sp * 100 : 0 };
-};
 const productUnitProfit = (product) => {
   return Number(product.desiredProfit || 0);
-};
-// Solves priceBreakdown(SP).expectedProfit = desiredProfit × kept rate for SP (the function is linear in SP).
-const suggestedSellingPrice = (product) => {
-  const f = pricingInputs(product);
-  const kept = 1 - f.returns;
-  const perRupee = kept * (1 / (1 + f.gst) - f.commission * (1 + FEE_GST));
-  if (perRupee <= 0) return null;
-  const fixed = kept * (f.delivery * (1 + FEE_GST) + f.buy + f.packaging + f.additional)
-    + f.returns * (f.delivery * (1 + FEE_GST) + f.packaging + f.additional + f.returnShipping + f.buy * (1 - f.goodShare));
-  const price = (num(product.desiredProfit) * kept + fixed) / perRupee;
-  return Math.ceil((price - 1e-9) * 100) / 100;
 };
 const returnQualitySplit = (product) => {
   const good = Math.max(0, Number(product.goodReturnRate || 0));
@@ -92,8 +52,7 @@ const writeCache = (patch) => {
 };
 
 function App() {
-  const [page, setPage] = useState('Overview');
-  const [currentHour, setCurrentHour] = useState(() => new Date().getHours());
+  const [page, setPage] = useState('Dashboard');
   const [products, setProducts] = useState(() => readCache().products || []);
   const [sales, setSales] = useState(() => readCache().sales || []);
   const [refills, setRefills] = useState(() => readCache().refills || []);
@@ -134,10 +93,6 @@ function App() {
   }, [month]);
 
   useEffect(() => { refresh(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    const timer = setInterval(() => setCurrentHour(new Date().getHours()), 60_000);
-    return () => clearInterval(timer);
-  }, []);
   useEffect(() => { if (report && report.month !== month) api(`/reports/monthly?month=${month}`).then(setReport).catch((err) => setError(err.message)); }, [month]);
   useEffect(() => { if (!notice) return undefined; const timer = setTimeout(() => setNotice(''), 3200); return () => clearTimeout(timer); }, [notice]);
 
@@ -207,7 +162,7 @@ function App() {
   const createInvoice = (data) => run(async () => {
     const invoice = await api('/invoices', { method: 'POST', body: JSON.stringify(data) });
     setViewInvoice(invoice);
-  }, 'GST invoice ready.');
+  }, data.billType === 'plain' ? 'Bill ready.' : 'GST invoice ready.');
   const saveSettings = (data) => run(async () => setSettings(await api('/settings', { method: 'PUT', body: JSON.stringify(data) })), 'Business settings saved.');
   // The list already holds everything the bill prints, so it opens at once; the full copy is fetched behind it.
   const openInvoice = async (invoice, autoPrint = false) => {
@@ -232,6 +187,13 @@ function App() {
       setModal(null); setNotice(data._id ? 'Customer updated.' : 'Customer added.');
     } catch (err) { setError(err.message); }
     finally { setBusy(false); }
+  };
+  // Used by the "New customer" panel inside a bill: saves and hands the customer back so the bill can use it.
+  const addCustomerInline = async (data) => {
+    const saved = await api('/customers', { method: 'POST', body: JSON.stringify(data) });
+    setCustomers((current) => { const list = [...current, saved].sort((a, b) => a.name.localeCompare(b.name)); writeCache({ customers: list }); return list; });
+    setNotice('Customer added.');
+    return saved;
   };
   const deleteCustomer = (customer) => setConfirmDialog({
     title: 'Delete this customer?',
@@ -264,7 +226,7 @@ function App() {
   });
 
   const navItems = [
-    { label: 'Overview', icon: LayoutDashboard },
+    { label: 'Dashboard', icon: LayoutDashboard },
     { label: 'Inventory', icon: Package, badge: uniqueStockProducts(products).length || null },
     { label: 'Sales & returns', icon: ShoppingCart },
     { label: 'Sales calendar', icon: CalendarDays },
@@ -274,34 +236,35 @@ function App() {
 
   return <div className="app-shell">
     <aside className="sidebar">
-      <div className="brand"><img className="brand-logo" src={logoUrl} alt="Amita Essentials logo" /><span>Amita Essentials</span><button className="workspace-switch" aria-label="Choose workspace"><ChevronDown size={14} /></button></div>
-      <div className="workspace-card"><img className="workspace-avatar" src={logoUrl} alt="" /><div className="workspace-copy"><strong>Amita Essentials</strong><span>Business workspace</span></div><Ellipsis size={17} className="muted-icon" /></div>
-      <div className="side-label">WORKSPACE</div>
+      <div className="brand"><img className="brand-logo" src={logoUrl} alt="Amita Essentials logo" /><span className="brand-copy"><strong>Amita Essentials</strong><small>Business workspace</small></span></div>
+      <div className="side-label">MENU</div>
       <nav className="nav-list">{navItems.map(({ label, icon: Icon, badge }) => <button key={label} className={`nav-item ${page === label ? 'active' : ''}`} onClick={() => { setPage(label); setQuery(''); }}><Icon size={17} strokeWidth={1.9} /><span>{label}</span>{badge && <span className="nav-badge">{badge}</span>}</button>)}</nav>
       <div className="side-label tools-label">TOOLS</div>
-      <button className="nav-item" onClick={() => setModal({ type: 'product' })}><Plus size={17} /><span>Add a product</span><span className="shortcut">⌘ N</span></button>
-      <div className="sidebar-bottom"><div className="plan-card"><div className="plan-icon"><Sparkles size={16} /></div><strong>Your business, at a glance.</strong><p>Track your stock and keep every rupee accounted for.</p><button onClick={() => setPage('Profit reports')}>Explore reports <ArrowRight size={14} /></button></div><div className="profile-row"><img className="profile-avatar" src={logoUrl} alt="" /><div className="profile-copy"><strong>Store admin</strong><span>Workspace owner</span></div><Settings2 size={17} className="muted-icon" /></div></div>
+      <button className="nav-item" onClick={() => setModal({ type: 'product' })}><Plus size={17} /><span>Add a product</span></button>
+      <button className="nav-item" onClick={openSettings}><Settings2 size={17} /><span>Business settings</span></button>
+      <div className="sidebar-bottom"><div className="profile-row"><span className="profile-initials">SA</span><div className="profile-copy"><strong>Store admin</strong><span>Workspace owner</span></div></div></div>
     </aside>
 
     <main className="main-area">
-      <header className="topbar"><div className="breadcrumbs"><span>Amita Essentials</span><ChevronRight size={14} /><strong>{page}</strong></div><div className="topbar-actions"><div className="sync-pill"><span className={`sync-dot ${error ? 'offline' : ''}`} />{error ? 'Offline' : 'All changes saved'}</div><button className="icon-button" title="Help"><CircleHelp size={17} /></button><img className="top-avatar" src={logoUrl} alt="Amita Essentials" /></div></header>
-      {error && <div className="alert error-alert"><span><strong>Couldn’t connect to your workspace</strong><small>{error}</small></span><button onClick={() => refresh()}><Activity size={14} /> Try again</button></div>}
+      <header className="topbar"><div className="breadcrumbs"><span>Amita Essentials</span><ChevronRight size={14} /><strong>{page}</strong></div><div className="topbar-actions"><div className={`sync-pill ${error ? 'is-offline' : ''}`}><span className={`sync-dot ${error ? 'offline' : ''}`} />{error ? 'Offline' : 'Connected'}</div><span className="top-date">{new Intl.DateTimeFormat('en-IN', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }).format(new Date())}</span></div></header>
+      {error && !modal && <div className="alert error-alert"><span><strong>Couldn’t connect to your workspace</strong><small>{error}</small></span><button onClick={() => refresh()}><Activity size={14} /> Try again</button></div>}
       {notice && <div className="toast"><Check size={16} />{notice}</div>}
       <div className="page-content">
-        {page === 'Overview' && <Overview greeting={currentHour < 5 ? 'Good night' : currentHour < 12 ? 'Good morning' : currentHour < 17 ? 'Good afternoon' : currentHour < 21 ? 'Good evening' : 'Good night'} report={report} totals={totals} products={products} sales={sales} stockValue={stockValue} totalUnits={totalUnits} lowStock={lowStock} zeroStock={zeroStock} month={month} changeMonth={chooseMonth} setPage={setPage} openSale={() => setModal({ type: 'sale' })} openProduct={() => setModal({ type: 'product' })} loading={loading} />}
+        {page === 'Dashboard' && <Overview report={report} totals={totals} products={products} sales={sales} stockValue={stockValue} totalUnits={totalUnits} lowStock={lowStock} zeroStock={zeroStock} month={month} changeMonth={chooseMonth} setPage={setPage} openSale={() => setModal({ type: 'sale' })} openProduct={() => setModal({ type: 'product' })} loading={loading} />}
         {page === 'Inventory' && <Inventory products={products} query={query} setQuery={setQuery} openProduct={(product) => setModal({ type: 'product', product })} openVariant={openVariant} openRefill={openRefill} onDelete={deleteProduct} onPreview={setPreviewProduct} openNew={() => setModal({ type: 'product' })} loading={loading} />}
         {page === 'Sales & returns' && <Sales sales={sales} products={products} openSale={() => setModal({ type: 'sale' })} openEdit={(sale) => setModal({ type: 'editSale', sale })} deleteSale={deleteSale} openReturn={(sale, item) => setModal({ type: 'return', sale, item })} openInvoice={openSaleInvoice} invoicedSales={new Set(invoices.map((invoice) => String(invoice.sale)))} loading={loading} />}
         {page === 'Sales calendar' && <SalesCalendar sales={sales} refills={refills} month={month} changeMonth={chooseMonth} loading={loading} />}
         {page === 'Profit reports' && <Reports report={report} products={products} month={month} changeMonth={chooseMonth} onExport={exportReport} onDeleteItem={deleteReportItem} loading={loading} />}
-        {page === 'Invoices' && <Invoices invoices={invoices} sales={sales} customers={customers} openCustomer={() => setModal({ type: 'customer' })} openBill={() => setModal({ type: 'bill' })} onEditCustomer={(customer) => setModal({ type: 'customer', customer })} onDeleteCustomer={deleteCustomer} loading={loading} onCreate={openSaleInvoice} onOpen={openInvoice} onDelete={deleteInvoice} openSettings={openSettings} />}
+        {page === 'Invoices' && <Invoices invoices={invoices} sales={sales} customers={customers} openCustomer={() => setModal({ type: 'customer' })} openBill={(customerId) => setModal({ type: 'bill', customerId })} openPlainBill={() => setModal({ type: 'plainBill' })} onEditCustomer={(customer) => setModal({ type: 'customer', customer })} onDeleteCustomer={deleteCustomer} loading={loading} onCreate={openSaleInvoice} onOpen={openInvoice} onDelete={deleteInvoice} openSettings={openSettings} />}
       </div>
     </main>
-    {modal?.type === 'bill' && <BillForm products={products} customers={customers} settings={settings} busy={busy} error={error} onCreate={createInvoice} close={() => { if (!busy) { setModal(null); setError(''); } }} />}
+    {modal?.type === 'bill' && <BillForm products={products} customers={customers} settings={settings} initialCustomerId={modal.customerId} onAddCustomer={addCustomerInline} busy={busy} error={error} onCreate={createInvoice} close={() => { if (!busy) { setModal(null); setError(''); } }} />}
+    {modal?.type === 'plainBill' && <PlainBillForm products={products} customers={customers} busy={busy} error={error} onCreate={createInvoice} close={() => { if (!busy) { setModal(null); setError(''); } }} />}
     {modal?.type === 'customer' && <CustomerForm customer={modal.customer} busy={busy} error={error} onSave={saveCustomer} close={() => { if (!busy) { setModal(null); setError(''); } }} />}
     {modal?.type === 'settings' && <SettingsForm settings={settings || {}} busy={busy} error={error} onSave={saveSettings} close={() => { if (!busy) { setModal(null); setError(''); } }} />}
     {modal?.type === 'invoice' && <InvoiceForm sale={modal.sale} products={products} customers={customers} settings={settings} busy={busy} error={error} onCreate={createInvoice} close={() => { if (!busy) { setModal(null); setError(''); } }} />}
     {viewInvoice && <InvoiceView invoice={viewInvoice} close={() => setViewInvoice(null)} />}
-    {modal && !['settings', 'invoice', 'customer', 'bill'].includes(modal.type) && <Modal modal={modal} products={products} customers={customers} busy={busy} error={error} close={() => { if (!busy) { setModal(null); setError(''); } }} onProduct={(data) => run(() => api(data._id ? `/products/${data._id}` : '/products', { method: data._id ? 'PUT' : 'POST', body: JSON.stringify(data) }), data._id ? 'Product updated.' : modal.type === 'variant' ? 'Variant added with shared stock.' : 'Product added to inventory.')} onSale={(data) => run(() => api('/sales', { method: 'POST', body: JSON.stringify(data) }), 'Sale recorded and stock updated.')} onEditSale={(data) => saveSaleDetails(data.saleId, data)} onReturn={(data) => run(() => api(`/sales/${data.saleId}/returns`, { method: 'POST', body: JSON.stringify(data) }), 'Return processed and stock restored.')} onRefill={(data) => run(() => api(`/products/${data.productId}/refills`, { method: 'POST', body: JSON.stringify(data) }), 'Refill saved and stock updated.')} />}
+    {modal && !['settings', 'invoice', 'customer', 'bill', 'plainBill'].includes(modal.type) && <Modal modal={modal} products={products} customers={customers} busy={busy} error={error} close={() => { if (!busy) { setModal(null); setError(''); } }} onProduct={(data) => run(() => api(data._id ? `/products/${data._id}` : '/products', { method: data._id ? 'PUT' : 'POST', body: JSON.stringify(data) }), data._id ? 'Product updated.' : modal.type === 'variant' ? 'Variant added with shared stock.' : 'Product added to inventory.')} onSale={(data) => run(() => api('/sales', { method: 'POST', body: JSON.stringify(data) }), 'Sale recorded and stock updated.')} onEditSale={(data) => saveSaleDetails(data.saleId, data)} onReturn={(data) => run(() => api(`/sales/${data.saleId}/returns`, { method: 'POST', body: JSON.stringify(data) }), 'Return processed and stock restored.')} onRefill={(data) => run(() => api(`/products/${data.productId}/refills`, { method: 'POST', body: JSON.stringify(data) }), 'Refill saved and stock updated.')} />}
     {previewProduct && <ProductImagePreview product={previewProduct} onClose={() => setPreviewProduct(null)} />}
     {confirmDialog && <ConfirmationDialog dialog={confirmDialog} busy={busy} onCancel={() => { if (!busy) setConfirmDialog(null); }} onConfirm={confirmPendingAction} />}
     <DashboardChatbot products={products} sales={sales} report={report} month={month} chatMode={chatMode} />
@@ -311,27 +274,140 @@ function App() {
 function PageHeading({ eyebrow, title, description, actions }) { return <div className="page-heading"><div><div className="eyebrow">{eyebrow}</div><h1>{title}</h1><p>{description}</p></div><div className="heading-actions">{actions}</div></div>; }
 function MetricCard({ label, value, change, icon: Icon, tone = 'violet', note }) { return <div className="metric-card"><div className="metric-top"><span>{label}</span><span className={`metric-icon ${tone}`}><Icon size={17} /></span></div><div className="metric-value">{value}</div><div className="metric-foot">{change && <span className="positive"><ArrowUpRight size={14} />{change}</span>}<span>{note}</span></div></div>; }
 
-function Overview({ greeting, report, totals, products, sales, stockValue, totalUnits, lowStock, zeroStock, month, changeMonth, setPage, openSale, openProduct, loading }) {
+const shiftMonth = (value, delta) => { const d = new Date(`${value}-01T00:00:00Z`); d.setUTCMonth(d.getUTCMonth() + delta); return d.toISOString().slice(0, 7); };
+const percentChange = (current, previous) => previous ? (current - previous) / Math.abs(previous) * 100 : null;
+
+function KpiCard({ label, value, delta, sub, loading }) {
+  const up = delta !== null && delta !== undefined && delta >= 0;
+  return <div className="kpi-card">
+    <span className="kpi-label">{label}</span>
+    <strong className="kpi-value">{loading ? <span className="kpi-skeleton" /> : value}</strong>
+    <div className="kpi-foot">
+      {delta !== null && delta !== undefined ? <span className={`kpi-delta ${up ? 'up' : 'down'}`}>{up ? <ArrowUpRight size={13} /> : <ArrowDownRight size={13} />}{Math.abs(delta).toFixed(1)}%</span> : <span className="kpi-delta flat">—</span>}
+      <span>{sub}</span>
+    </div>
+  </div>;
+}
+
+function Overview({ report, totals, products, sales, stockValue, totalUnits, lowStock, zeroStock, month, changeMonth, setPage, openSale, openProduct, loading }) {
   const stockItems = uniqueStockProducts(products);
   const [year, monthNumber] = month.split('-').map(Number);
   const monthDays = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
-  const recent = [...sales].slice(0, 5);
-  const monthUnits = totals.units || 0;
-  return <>
-    <PageHeading eyebrow={new Intl.DateTimeFormat('en-IN', { weekday: 'long', month: 'long', day: 'numeric' }).format(new Date()).toUpperCase()} title={greeting} description="Here’s what’s happening with your business today." actions={<><button className="button secondary" onClick={() => setPage('Inventory')}><Package size={16} /> View inventory</button><button className="button primary" onClick={openSale}><Plus size={16} /> Record a sale</button></>} />
-    <div className="month-strip"><div className="period-tag"><CalendarDays size={15} /> THIS MONTH</div><div className="month-switch"><button onClick={() => changeMonth(-1)} aria-label="Previous month"><ChevronLeft size={16} /></button><span>{monthLabel(month)}</span><button onClick={() => changeMonth(1)} aria-label="Next month"><ChevronRight size={16} /></button></div><button className="text-link" onClick={() => setPage('Profit reports')}>Full report <ArrowRight size={14} /></button></div>
-    <div className="metrics-grid">
-      <MetricCard label="Desired profit" value={money(totals.desiredProfit)} note="target profit on kept packs" icon={TrendingUp} tone="green" />
-      <MetricCard label="Sales revenue" value={money(totals.revenue)} note={`${monthUnits} individual units sold this month`} icon={ShoppingBag} tone="blue" />
-      <MetricCard label="Inventory value" value={money(stockValue)} note={`${totalUnits} individual units currently in stock`} icon={Boxes} tone="violet" />
-      <MetricCard label="Orders this month" value={totals.orders || 0} note={`${totals.returnedUnits || 0} individual units returned`} icon={Activity} tone="orange" />
+  const previousMonth = shiftMonth(month, -1);
+  const [previous, setPrevious] = useState(null);
+  useEffect(() => {
+    let live = true; setPrevious(null);
+    api(`/reports/monthly?month=${previousMonth}`).then((r) => { if (live) setPrevious(r.totals || {}); }).catch(() => {});
+    return () => { live = false; };
+  }, [previousMonth]);
+
+  const revenue = totals.revenue || 0;
+  const profit = totals.profit || 0;
+  const orders = totals.orders || 0;
+  const margin = revenue ? profit / revenue * 100 : 0;
+  const avgOrder = orders ? revenue / orders : 0;
+  const soldUnits = (totals.units || 0);
+  const returnRate = soldUnits + (totals.returnedUnits || 0) ? (totals.returnedUnits || 0) / (soldUnits + (totals.returnedUnits || 0)) * 100 : 0;
+  const prev = previous || {};
+  const healthy = stockItems.filter((p) => p.quantity > 5).length;
+  const attention = stockItems.filter((p) => p.quantity <= 5).sort((a, b) => a.quantity - b.quantity).slice(0, 5);
+  const stockPct = (n) => stockItems.length ? `${n / stockItems.length * 100}%` : '0%';
+  const topProducts = Object.values((report?.rows || []).reduce((acc, row) => {
+    const key = row.sku || row.name;
+    acc[key] ||= { key, name: row.name, sku: row.sku, revenue: 0, profit: 0, units: 0 };
+    acc[key].revenue += Number(row.totalPrice || 0); acc[key].profit += Number(row.profit || 0); acc[key].units += Number(row.netUnits || 0);
+    return acc;
+  }, {})).sort((a, b) => b.revenue - a.revenue).slice(0, 5);
+  const topMax = Math.max(1, ...topProducts.map((p) => p.revenue));
+  const recent = sales.slice(0, 6);
+  const isCurrent = month === monthNow();
+  const loadingTotals = loading && !report;
+
+  return <div className="dash">
+    <div className="dash-header">
+      <div>
+        <h1>Dashboard</h1>
+        <p>Performance summary for {monthLabel(month)}{isCurrent ? ' · month to date' : ''}</p>
+      </div>
+      <div className="dash-actions">
+        <div className="dash-period" role="group" aria-label="Reporting period">
+          <button onClick={() => changeMonth(-1)} aria-label="Previous month"><ChevronLeft size={15} /></button>
+          <span><CalendarDays size={14} />{monthLabel(month)}</span>
+          <button onClick={() => changeMonth(1)} aria-label="Next month"><ChevronRight size={15} /></button>
+        </div>
+        <button className="button secondary" onClick={openProduct}><Package size={15} /> Add product</button>
+        <button className="button primary" onClick={openSale}><Plus size={15} /> Record sale</button>
+      </div>
     </div>
-    <div className="overview-grid">
-      <section className="panel chart-panel"><div className="panel-heading"><div><h2>Revenue overview</h2><p>Your daily sales performance</p></div><button className="select-button" onClick={() => setPage('Profit reports')}>Revenue <ChevronDown size={14} /></button></div><div className="chart-total"><strong>{money(totals.revenue)}</strong><span className="chart-period">in {monthLabel(month)}</span></div><RevenueBarChart daily={report?.daily || []} days={monthDays} compact /><div className="chart-legend"><i /> Revenue <i className="legend-profit" /> Profit</div></section>
-      <section className="panel stock-panel"><div className="panel-heading"><div><h2>Stock health</h2><p>Quick look at your inventory</p></div><button className="more-button" onClick={() => setPage('Inventory')}><Ellipsis size={18} /></button></div><div className="stock-donut-wrap"><div className="stock-donut" style={{ '--stock-fill': `${stockItems.length ? Math.max(3, (stockItems.filter((p) => p.quantity > 5).length / stockItems.length) * 100) : 0}%` }}><div><strong>{stockItems.length}</strong><span>products</span></div></div><div className="stock-legend"><div><i className="dot-in" /><span>In stock</span><strong>{stockItems.filter((p) => p.quantity > 5).length}</strong></div><div><i className="dot-low" /><span>Running low</span><strong>{lowStock}</strong></div><div><i className="dot-out" /><span>Out of stock</span><strong>{zeroStock}</strong></div></div></div><div className="stock-alert"><div className="alert-icon"><Package size={15} /></div><span><strong>{lowStock + zeroStock ? `${lowStock + zeroStock} items need attention` : 'Stock is looking healthy'}</strong><small>{lowStock + zeroStock ? 'Review products running low or out of stock.' : 'You’re well stocked across your catalogue.'}</small></span><button onClick={() => setPage('Inventory')}><ArrowRight size={15} /></button></div></section>
+
+    <div className="kpi-grid">
+      <KpiCard label="Revenue" value={money(revenue)} delta={previous ? percentChange(revenue, prev.revenue) : null} sub={`vs ${money(prev.revenue || 0)} last month`} loading={loadingTotals} />
+      <KpiCard label="Profit" value={money(profit)} delta={previous ? percentChange(profit, prev.profit) : null} sub={`${margin.toFixed(1)}% margin`} loading={loadingTotals} />
+      <KpiCard label="Orders" value={orders.toLocaleString('en-IN')} delta={previous ? percentChange(orders, prev.orders) : null} sub={`${money(avgOrder)} avg. order value`} loading={loadingTotals} />
+      <KpiCard label="Units sold" value={soldUnits.toLocaleString('en-IN')} delta={previous ? percentChange(soldUnits, prev.units) : null} sub={`${returnRate.toFixed(1)}% return rate`} loading={loadingTotals} />
     </div>
-    <div className="lower-grid"><section className="panel recent-panel"><div className="panel-heading"><div><h2>Recent sales</h2><p>Your latest recorded orders</p></div><button className="text-link" onClick={() => setPage('Sales & returns')}>View all <ArrowRight size={14} /></button></div>{loading ? <Loading /> : recent.length ? <div className="recent-list">{recent.map((sale) => <SaleListRow key={sale._id} sale={sale} />)}</div> : <Empty title="No sales recorded yet" copy="Your recorded sales will show up here." action="Record a sale" onClick={openSale} />}</section><section className="panel quick-panel"><div className="panel-heading"><div><h2>Quick actions</h2><p>Get things done faster</p></div></div><button className="quick-action" onClick={openProduct}><div className="quick-icon quick-violet"><Plus size={17} /></div><span><strong>Add a product</strong><small>Add something new to your catalogue</small></span><ArrowRight size={16} /></button><button className="quick-action" onClick={openSale}><div className="quick-icon quick-blue"><ShoppingCart size={17} /></div><span><strong>Record a sale</strong><small>Log a sale and update stock</small></span><ArrowRight size={16} /></button><button className="quick-action" onClick={() => setPage('Profit reports')}><div className="quick-icon quick-green"><TrendingUp size={17} /></div><span><strong>View profit report</strong><small>See how your month is going</small></span><ArrowRight size={16} /></button></section></div>
-  </>;
+
+    <div className="dash-grid">
+      <section className="dash-panel dash-chart">
+        <header className="dash-panel-head">
+          <div><h2>Daily revenue &amp; profit</h2><p>{monthLabel(month)}</p></div>
+          <div className="dash-legend"><span><i className="lg-revenue" />Revenue</span><span><i className="lg-profit" />Profit</span></div>
+        </header>
+        <RevenueBarChart daily={report?.daily || []} days={monthDays} compact />
+        <footer className="dash-panel-foot"><button className="text-link" onClick={() => setPage('Profit reports')}>Open profit report <ArrowRight size={14} /></button></footer>
+      </section>
+
+      <section className="dash-panel dash-inventory">
+        <header className="dash-panel-head">
+          <div><h2>Inventory</h2><p>{stockItems.length} products · {totalUnits.toLocaleString('en-IN')} units</p></div>
+          <button className="text-link" onClick={() => setPage('Inventory')}>Manage <ArrowRight size={14} /></button>
+        </header>
+        <div className="inv-value"><span>Stock value at cost</span><strong>{money(stockValue)}</strong></div>
+        <div className="inv-bar" aria-hidden="true"><i className="seg-in" style={{ width: stockPct(healthy) }} /><i className="seg-low" style={{ width: stockPct(lowStock) }} /><i className="seg-out" style={{ width: stockPct(zeroStock) }} /></div>
+        <dl className="inv-legend">
+          <div><dt><i className="seg-in" />In stock</dt><dd>{healthy}</dd></div>
+          <div><dt><i className="seg-low" />Low (≤ 5)</dt><dd>{lowStock}</dd></div>
+          <div><dt><i className="seg-out" />Out of stock</dt><dd>{zeroStock}</dd></div>
+        </dl>
+        <div className="inv-attention">
+          <h3>Needs restocking</h3>
+          {attention.length ? <ul>{attention.map((p) => <li key={p._id}><span><strong>{p.name}</strong><small>{p.sku}</small></span><StockBadge quantity={p.quantity} packSize={p.packSize || 1} /></li>)}</ul> : <p className="dash-muted">All products are above the low-stock threshold.</p>}
+        </div>
+      </section>
+    </div>
+
+    <div className="dash-grid">
+      <section className="dash-panel">
+        <header className="dash-panel-head">
+          <div><h2>Recent orders</h2><p>Latest recorded sales</p></div>
+          <button className="text-link" onClick={() => setPage('Sales & returns')}>View all <ArrowRight size={14} /></button>
+        </header>
+        {loading && !sales.length ? <Loading /> : recent.length ? <div className="dash-table-wrap"><table className="dash-table">
+          <thead><tr><th>Order</th><th>Channel</th><th>Date</th><th className="num">Units</th><th className="num">Amount</th></tr></thead>
+          <tbody>{recent.map((sale) => {
+            const amount = sale.items.reduce((sum, item) => sum + item.sellingPrice * (item.quantity - item.returnedQuantity), 0);
+            const units = sale.items.reduce((n, i) => n + (i.quantity - i.returnedQuantity) * Number(i.packSize || 1), 0);
+            const returned = sale.items.some((i) => i.returnedQuantity > 0);
+            return <tr key={sale._id}><td className="mono">{sale.saleNumber}{returned && <span className="dash-tag">Return</span>}</td><td>{sale.platform || '—'}</td><td>{dateLabel(sale.saleDate || sale.createdAt)}</td><td className="num">{units}</td><td className="num strong">{money(amount)}</td></tr>;
+          })}</tbody>
+        </table></div> : <Empty title="No sales recorded yet" copy="Recorded sales will appear here." action="Record a sale" onClick={openSale} />}
+      </section>
+
+      <section className="dash-panel">
+        <header className="dash-panel-head">
+          <div><h2>Top products</h2><p>By revenue in {monthLabel(month)}</p></div>
+        </header>
+        {topProducts.length ? <ol className="top-list">{topProducts.map((p, i) => <li key={p.key}>
+          <span className="top-rank">{i + 1}</span>
+          <div className="top-body">
+            <div className="top-line"><strong>{p.name}</strong><span>{money(p.revenue)}</span></div>
+            <div className="top-meter"><i style={{ width: `${p.revenue / topMax * 100}%` }} /></div>
+            <small>{p.units} units · {money(p.profit)} profit</small>
+          </div>
+        </li>)}</ol> : <p className="dash-muted dash-empty-note">No sales in this period yet.</p>}
+      </section>
+    </div>
+  </div>;
 }
 
 function Inventory({ products, query, setQuery, openProduct, openVariant, openRefill, onDelete, onPreview, openNew, loading }) {
