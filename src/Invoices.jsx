@@ -579,7 +579,7 @@ function PlainBillView({ invoice, close }) {
     <article className="invoice-sheet">
       <header className="inv-header">
         <div className="inv-seller"><img src={seller.logo || logoUrl} alt="" className="inv-logo" /><div><h1>{seller.businessName}</h1>{seller.address && <p>{seller.address}</p>}<p>{[seller.phone && `Ph: ${seller.phone}`, seller.email].filter(Boolean).join('  ·  ')}</p></div></div>
-        <div className="inv-title"><h2>BILL</h2><span>Without GST</span></div>
+        <div className="inv-title"><h2>BILL</h2></div>
       </header>
       <section className="inv-meta">
         <div className="inv-box"><h3>Bill to</h3><strong className="inv-customer">{customer.name}</strong>{customer.address && <p>{customer.address}</p>}{customer.phone && <p>Mobile: {customer.phone}</p>}</div>
