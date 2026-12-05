@@ -472,13 +472,24 @@ app.post('/api/invoices', asyncRoute(async (req, res) => {
     lines = [];
     for (const requested of req.body.items) {
       const product = mongoose.isValidObjectId(requested.productId) ? await Product.findById(requested.productId).lean() : null;
+      // Bills without GST may name an item that is not in inventory.
+      const typedName = String(requested.name || '').trim().slice(0, 200);
+      if (billType === 'plain' && !product) {
+        const quantity = Number(requested.quantity);
+        const price = Number(requested.price);
+        if (!typedName) return res.status(400).json({ message: 'Enter a product name for every line.' });
+        if (!Number.isInteger(quantity) || quantity < 1) return res.status(400).json({ message: 'Quantities must be whole numbers greater than zero.' });
+        if (requested.price === '' || requested.price == null || !(price >= 0)) return res.status(400).json({ message: 'Enter a price for every item.' });
+        lines.push({ name: typedName, sku: '', hsn: '', packSize: 1, gstRate: 0, quantity, price, mrp: price });
+        continue;
+      }
       if (!product) return res.status(404).json({ message: 'Choose a valid product for every line.' });
       const quantity = Number(requested.quantity);
       const price = Number(requested.price ?? product.sellingPrice);
       if (!Number.isInteger(quantity) || quantity < 1) return res.status(400).json({ message: 'Quantities must be whole numbers greater than zero.' });
       if (!(price >= 0)) return res.status(400).json({ message: 'Enter a valid price.' });
       if (billType === 'plain' && (requested.price === '' || requested.price === null || requested.price === undefined)) return res.status(400).json({ message: 'Enter a price for every item.' });
-      lines.push({ name: product.name, sku: product.sku, hsn: product.hsn, packSize: product.packSize, gstRate: billType === 'plain' ? 0 : product.gstRate, quantity, price, mrp: product.mrp });
+      lines.push({ name: billType === 'plain' && typedName ? typedName : product.name, sku: product.sku, hsn: product.hsn, packSize: product.packSize, gstRate: billType === 'plain' ? 0 : product.gstRate, quantity, price, mrp: product.mrp });
     }
   }
   const seller = await getSettings();

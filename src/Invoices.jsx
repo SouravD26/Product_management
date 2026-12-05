@@ -329,21 +329,24 @@ export function PlainBillForm({ products = [], customers = [], busy, error, onCr
     const match = customers.find((c) => c._id === id);
     setBuyer(match ? { name: match.name || '', phone: match.phone || '', address: match.address || '' } : { name: '', phone: '', address: '' });
   };
-  const priced = lines.map((line) => ({ ...line, product: products.find((p) => p._id === line.productId), qty: Number(line.quantity), amount: (Number(line.price) || 0) * (Number(line.quantity) || 0) }));
-  const exact = round2(priced.reduce((sum, line) => sum + (line.product ? line.amount : 0), 0));
+  // Each product gets a unique suggestion label so typing or picking it links the inventory item.
+  const labelFor = (p) => `${p.name}${Number(p.packSize) > 1 ? ` (pack of ${p.packSize})` : ''}`;
+  const byLabel = useMemo(() => { const map = new Map(); sortedProducts.forEach((p) => { const label = labelFor(p); map.set(map.has(label) ? `${label} · ${p.sku}` : label, p); }); return map; }, [sortedProducts]);
+  const priced = lines.map((line) => { const name = (line.name || '').trim(); const product = byLabel.get(name); return { ...line, name, product, ready: Boolean(name), qty: Number(line.quantity), amount: (Number(line.price) || 0) * (Number(line.quantity) || 0) }; });
+  const exact = round2(priced.reduce((sum, line) => sum + (line.ready ? line.amount : 0), 0));
   const grandTotal = Math.round(exact);
   const phoneDigits = buyer.phone.replace(/\D/g, '');
   const hint = !buyer.name.trim() ? 'Enter the name.'
     : buyer.phone && phoneDigits.length !== 10 ? 'Mobile number must be 10 digits.'
-      : priced.some((line) => !line.product) ? 'Pick a product for every item, or remove empty items.'
+      : priced.some((line) => !line.ready) ? 'Enter a product name for every item, or remove empty items.'
         : priced.some((line) => !(line.qty >= 1) || !Number.isInteger(line.qty)) ? 'Quantities must be whole numbers of 1 or more.'
           : lines.some((line) => line.price === '' || !(Number(line.price) >= 0)) ? 'Enter a price for every item.' : '';
   const submit = (e) => {
     e.preventDefault();
     if (hint) return;
-    onCreate({ billType: 'plain', invoiceDate, customer: { name: buyer.name.trim(), phone: buyer.phone.trim(), address: buyer.address.trim() }, items: priced.map((line) => ({ productId: line.productId, quantity: line.qty, price: Number(line.price) })) });
+    onCreate({ billType: 'plain', invoiceDate, customer: { name: buyer.name.trim(), phone: buyer.phone.trim(), address: buyer.address.trim() }, items: priced.map((line) => ({ productId: line.product?._id || '', name: line.product ? line.product.name : line.name, quantity: line.qty, price: Number(line.price) })) });
   };
-  return <ModalShell wide eyebrow="BILL WITHOUT GST" title="New bill (without GST)" description="Type the buyer details, pick products, and enter each price yourself. No GST is added." error={error} close={close}>
+  return <ModalShell wide eyebrow="BILL WITHOUT GST" title="New bill (without GST)" description="Type the buyer details, pick or type each product, and enter each price yourself. No GST is added." error={error} close={close}>
     <form onSubmit={submit}>
       <div className="bill-layout">
         <div className="bill-main">
@@ -358,15 +361,12 @@ export function PlainBillForm({ products = [], customers = [], busy, error, onCr
           </section>
           <section className="bill-section">
             <div className="bill-section-head"><h3><span>2</span> Items</h3><label className="field inline-field"><span>Bill date</span><input type="date" required value={invoiceDate} onChange={(e) => setInvoiceDate(e.target.value)} /></label></div>
-            {!products.length && <div className="bill-warning">You have no products yet. Add one from <b>Inventory</b> first.</div>}
+            <datalist id="plain-bill-products">{[...byLabel.keys()].map((label) => <option key={label} value={label} />)}</datalist>
             <div className="bill-items">
-              {priced.map((line, index) => <div className={`bill-item${line.product ? '' : ' empty'}`} key={line.key}>
+              {priced.map((line, index) => <div className={`bill-item${line.ready ? '' : ' empty'}`} key={line.key}>
                 <div className="bill-item-name">
-                  <select aria-label={`Product for item ${index + 1}`} value={line.productId} onChange={(e) => setLine(line.key, { productId: e.target.value })}>
-                    <option value="">Select a product…</option>
-                    {sortedProducts.map((p) => <option key={p._id} value={p._id}>{p.name}{Number(p.packSize) > 1 ? ` (pack of ${p.packSize})` : ''} · {p.sku}</option>)}
-                  </select>
-                  {line.product ? <small>SKU {line.product.sku} · <span className={packsInStock(line.product) ? '' : 'out'}>{packsInStock(line.product)} in stock</span></small> : <small>Choose what you are selling.</small>}
+                  <input className="bill-name-input" list="plain-bill-products" aria-label={`Product name for item ${index + 1}`} value={lines[index].name || ''} placeholder="Type or pick a product…" onChange={(e) => setLine(line.key, { name: e.target.value })} />
+                  {line.product ? <small>From inventory · SKU {line.product.sku} · <span className={packsInStock(line.product) ? '' : 'out'}>{packsInStock(line.product)} in stock</span></small> : line.ready ? <small>Custom item — not linked to inventory.</small> : <small>Type any name, or pick from your products.</small>}
                 </div>
                 <div className="bill-item-num"><small>Qty</small>
                   <div className="qty-stepper">

@@ -46,8 +46,8 @@
 .bill-item-name strong{font-size:11.5px;color:#2a2a36}
 .bill-item-name small{font-size:9.5px;color:#8a8a97;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bill-item-name small .out{color:#c4553a;font-weight:600}
-.bill-item-name select{height:34px;border:1px solid #e7e7ed;border-radius:6px;padding:0 8px;font-size:11px;color:#3a3a46;background:#fff;width:100%;outline:0}
-.bill-item-name select:focus{border-color:#998de5;box-shadow:0 0 0 2px #7969da14}
+.bill-item-name select,.bill-item-name .bill-name-input{height:34px;border:1px solid #e7e7ed;border-radius:6px;padding:0 8px;font-size:11px;color:#3a3a46;background:#fff;width:100%;outline:0}
+.bill-item-name select:focus,.bill-item-name .bill-name-input:focus{border-color:#998de5;box-shadow:0 0 0 2px #7969da14}
 .bill-item-num{display:grid;gap:3px;font-size:11px;color:#3a3a46;text-align:right}
 .bill-item-num small{font-size:8.5px;color:#a0a0ab;text-transform:uppercase;letter-spacing:.4px}
 .bill-item-num.total{font-weight:700;color:#2a2a36}
