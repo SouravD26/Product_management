@@ -463,6 +463,10 @@ app.post('/api/invoices', asyncRoute(async (req, res) => {
   if (!String(customer.name || '').trim()) return res.status(400).json({ message: 'Enter the customer name.' });
   if (billType === 'plain' && saleId) return res.status(400).json({ message: 'A bill without GST is made from products, not from a sale.' });
   if (customer.gstin && !/^[0-9]{2}[A-Z0-9]{13}$/i.test(String(customer.gstin).trim())) return res.status(400).json({ message: 'Customer GSTIN must be 15 characters.' });
+  // The New bill form sends one GST rate for the whole bill; without it each product's own rate is used.
+  const billRate = req.body.gstRate === undefined || req.body.gstRate === null || req.body.gstRate === '' ? null : Number(req.body.gstRate);
+  if (billRate !== null && !(billRate >= 0 && billRate <= 28)) return res.status(400).json({ message: 'GST rate must be between 0 and 28%.' });
+  const lineRate = (product) => billType === 'plain' ? 0 : billRate ?? Number(product?.gstRate || 0);
   // A bill comes either from a recorded sale or straight from products picked on the Invoices page.
   let sale = null;
   let lines;
@@ -480,15 +484,15 @@ app.post('/api/invoices', asyncRoute(async (req, res) => {
     lines = [];
     for (const requested of req.body.items) {
       const product = mongoose.isValidObjectId(requested.productId) ? await Product.findById(requested.productId).lean() : null;
-      // Bills without GST may name an item that is not in inventory.
+      // Bills made from the New bill form may name an item that is not in inventory.
       const typedName = String(requested.name || '').trim().slice(0, 200);
-      if (billType === 'plain' && !product) {
+      if (!product && (billType === 'plain' || typedName)) {
         const quantity = Number(requested.quantity);
         const price = Number(requested.price);
         if (!typedName) return res.status(400).json({ message: 'Enter a product name for every line.' });
         if (!Number.isInteger(quantity) || quantity < 1) return res.status(400).json({ message: 'Quantities must be whole numbers greater than zero.' });
         if (requested.price === '' || requested.price == null || !(price >= 0)) return res.status(400).json({ message: 'Enter a price for every item.' });
-        lines.push({ name: typedName, sku: '', hsn: '', packSize: 1, gstRate: 0, quantity, price, mrp: price });
+        lines.push({ name: typedName, sku: '', hsn: '', packSize: 1, gstRate: lineRate(null), quantity, price, mrp: price });
         continue;
       }
       if (!product) return res.status(404).json({ message: 'Choose a valid product for every line.' });
@@ -497,7 +501,7 @@ app.post('/api/invoices', asyncRoute(async (req, res) => {
       if (!Number.isInteger(quantity) || quantity < 1) return res.status(400).json({ message: 'Quantities must be whole numbers greater than zero.' });
       if (!(price >= 0)) return res.status(400).json({ message: 'Enter a valid price.' });
       if (billType === 'plain' && (requested.price === '' || requested.price === null || requested.price === undefined)) return res.status(400).json({ message: 'Enter a price for every item.' });
-      lines.push({ name: billType === 'plain' && typedName ? typedName : product.name, sku: product.sku, hsn: product.hsn, packSize: product.packSize, gstRate: billType === 'plain' ? 0 : product.gstRate, quantity, price, mrp: product.mrp });
+      lines.push({ name: billType === 'plain' && typedName ? typedName : product.name, sku: product.sku, hsn: product.hsn, packSize: product.packSize, gstRate: lineRate(product), quantity, price, mrp: product.mrp });
     }
   }
   const seller = await getSettings();

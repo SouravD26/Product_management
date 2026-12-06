@@ -210,3 +210,15 @@
 .inv-sign .inv-signature{display:block;width:170px;max-width:100%;height:auto;margin:6px 0 2px auto;object-fit:contain}
 .inv-sign{min-height:0}
 @media print{.inv-sign .inv-signature{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+/* GST on/off switch on the New bill form */
+.gst-switch{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;padding:11px 14px;border:1px solid #ececf1;border-radius:10px;background:#fff;cursor:pointer;position:relative;transition:border-color .15s,background .15s}
+.gst-switch.on{border-color:#d9d3fa;background:#f7f5ff}
+.gst-switch>span{display:grid;gap:3px}
+.gst-switch b{font-size:12px;color:#2f2f3b}
+.gst-switch small{font-size:10px;color:#8a8a97}
+.gst-switch input{position:absolute;opacity:0;width:1px;height:1px}
+.gst-switch i{flex-shrink:0;width:36px;height:20px;border-radius:20px;background:#d5d5de;position:relative;transition:background .15s}
+.gst-switch i:after{content:'';position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px #0003;transition:transform .15s}
+.gst-switch.on i{background:#6958d8}
+.gst-switch.on i:after{transform:translateX(16px)}
+.gst-switch input:focus-visible+i{outline:2px solid #998de5;outline-offset:2px}

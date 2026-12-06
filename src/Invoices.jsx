@@ -101,11 +101,13 @@ function SupplyBadge({ interState, known = true }) {
   if (!known) return null;
   return <span className={`supply-badge ${interState ? 'igst' : 'cgst'}`}>{interState ? 'Inter-state · IGST' : 'Same state · CGST + SGST'}</span>;
 }
-function TotalsCard({ totals, interState }) {
+function TotalsCard({ totals, interState, withGst = true }) {
   return <div className="bill-totals">
     <div><span>Items</span><b>{totals.count} line{totals.count === 1 ? '' : 's'} · {totals.quantity} qty</b></div>
-    <div><span>Taxable value</span><b>{money(totals.taxableValue)}</b></div>
-    {interState ? <div><span>IGST</span><b>{money(totals.igst)}</b></div> : <><div><span>CGST</span><b>{money(totals.cgst)}</b></div><div><span>SGST</span><b>{money(totals.sgst)}</b></div></>}
+    {!withGst ? <div><span>Subtotal</span><b>{money(totals.taxableValue)}</b></div> : <>
+      <div><span>Taxable value</span><b>{money(totals.taxableValue)}</b></div>
+      {interState ? <div><span>IGST</span><b>{money(totals.igst)}</b></div> : <><div><span>CGST</span><b>{money(totals.cgst)}</b></div><div><span>SGST</span><b>{money(totals.sgst)}</b></div></>}
+    </>}
     <div><span>Round off</span><b>{money(totals.roundOff)}</b></div>
     <div className="bill-grand"><span>Grand total</span><b>{money(totals.grandTotal)}</b></div>
     <p>{amountInWords(totals.grandTotal)}</p>
@@ -211,114 +213,26 @@ export function CustomerForm({ customer, busy, error, onSave, close }) {
   </ModalShell>;
 }
 
-const newLine = () => ({ key: Math.random().toString(36).slice(2), productId: '', quantity: 1, price: '' });
+const newLine = () => ({ key: Math.random().toString(36).slice(2), name: '', quantity: 1, price: '' });
 const packsInStock = (product) => Math.floor(Number(product.quantity || 0) / Number(product.packSize || 1));
+// GST charged on bills made from the New bill form. Prices typed there already include it.
+const BILL_GST_RATE = 18;
 
-// A bill made straight from products, without a recorded sale.
-export function BillForm({ products = [], customers = [], settings, initialCustomerId = '', busy, error, onCreate, onAddCustomer, close }) {
-  const [customerId, setCustomerId] = useState(() => customers.some((c) => c._id === initialCustomerId) ? initialCustomerId : '');
-  const [adding, setAdding] = useState(() => !customers.length);
-  const [draft, setDraft] = useState(() => emptyCustomer(settings?.state || ''));
-  const [addBusy, setAddBusy] = useState(false);
-  const [addError, setAddError] = useState('');
-  const [invoiceDate, setInvoiceDate] = useState(localDate);
-  const [lines, setLines] = useState(() => [newLine()]);
-  const sortedProducts = useMemo(() => [...products].sort((a, b) => a.name.localeCompare(b.name)), [products]);
-  const customer = customers.find((c) => c._id === customerId);
-  const setLine = (key, patch) => setLines((current) => current.map((line) => line.key === key ? { ...line, ...patch } : line));
-  const interState = Boolean(settings?.state && customer?.state && settings.state !== customer.state);
-  const priced = lines.map((line) => {
-    const product = products.find((p) => p._id === line.productId);
-    return { ...line, product, gstRate: Number(product?.gstRate || 0), price: Number(line.price), quantity: Number(line.quantity) };
-  });
-  const totals = computeBill(priced.filter((line) => line.product), interState);
-  const draftGstin = gstinProblem(draft.gstin);
-  const hint = adding ? 'Save the new customer first.'
-    : !customer ? 'Choose a customer.'
-      : priced.some((line) => !line.product) ? 'Pick a product for every item, or remove empty items.'
-        : priced.some((line) => !(line.quantity >= 1) || !Number.isInteger(line.quantity)) ? 'Quantities must be whole numbers of 1 or more.'
-          : lines.some((line) => line.price === '' || !(Number(line.price) >= 0)) ? 'Enter a price for every item.' : '';
-  const saveDraft = async () => {
-    if (!draft.name.trim()) return setAddError('Enter the customer name.');
-    if (!draft.state) return setAddError('Choose the customer’s state.');
-    if (draftGstin) return setAddError(draftGstin);
-    setAddBusy(true); setAddError('');
-    try {
-      const saved = await onAddCustomer({ ...draft, name: draft.name.trim(), gstin: draft.gstin.trim().toUpperCase() });
-      setCustomerId(saved._id); setAdding(false); setDraft(emptyCustomer(settings?.state || ''));
-    } catch (err) { setAddError(err.message); }
-    finally { setAddBusy(false); }
-  };
-  const submit = (e) => {
-    e.preventDefault();
-    if (hint) return;
-    onCreate({ invoiceDate, customer: pick(customer), items: priced.map((line) => ({ productId: line.productId, quantity: line.quantity, price: line.price })) });
-  };
-  return <ModalShell wide eyebrow="GST BILLING" title="New bill" description="Pick a customer, add products, and check the total before you create the bill." error={error} close={close}>
-    {!settings?.gstin && <div className="bill-warning">Your GSTIN is not set yet — add it in <b>Business settings</b> so it prints on the bill.</div>}
-    <form onSubmit={submit}>
-      <div className="bill-layout">
-        <div className="bill-main">
-          <section className="bill-section">
-            <div className="bill-section-head"><h3><span>1</span> Customer</h3>{customer && !adding && <SupplyBadge interState={interState} known={Boolean(customer.state)} />}</div>
-            {adding ? <div className="bill-new-customer">
-              {addError && <div className="modal-error">{addError}</div>}
-              <div className="form-grid"><CustomerFields form={draft} set={(key, value) => setDraft((current) => ({ ...current, [key]: value }))} setForm={setDraft} /></div>
-              <div className="bill-inline-actions">
-                {customers.length > 0 && <button type="button" className="button secondary" onClick={() => { setAdding(false); setAddError(''); }} disabled={addBusy}>Choose existing instead</button>}
-                <button type="button" className="button primary" onClick={saveDraft} disabled={addBusy}>{addBusy ? <><LoaderCircle size={14} className="spinning" /> Saving…</> : <><Check size={14} /> Save &amp; use this customer</>}</button>
-              </div>
-            </div> : <>
-              <div className="bill-customer-row">
-                <label className="field"><span>Customer <b>*</b></span><select value={customerId} onChange={(e) => setCustomerId(e.target.value)}><option value="">Choose a customer…</option>{customers.map((c) => <option key={c._id} value={c._id}>{c.name}{c.phone ? ` · ${c.phone}` : ''}{c.gstin ? ` · ${c.gstin}` : ''}</option>)}</select></label>
-                <button type="button" className="button secondary" onClick={() => { setAdding(true); setAddError(''); }}><UserPlus size={14} /> New customer</button>
-              </div>
-              {customer && <div className="bill-customer-card">
-                <div className="bill-avatar">{customer.name.slice(0, 1).toUpperCase()}</div>
-                <div><strong>{customer.name}</strong><small>{[customer.phone, customer.gstin && `GSTIN ${customer.gstin}`, stateLabel(customer.state)].filter(Boolean).join(' · ')}</small>{customer.address && <small>{customer.address}</small>}</div>
-              </div>}
-            </>}
-          </section>
-
-          <section className="bill-section">
-            <div className="bill-section-head"><h3><span>2</span> Items</h3><label className="field inline-field"><span>Invoice date</span><input type="date" required value={invoiceDate} onChange={(e) => setInvoiceDate(e.target.value)} /></label></div>
-            {!products.length && <div className="bill-warning">You have no products yet. Add one from <b>Inventory</b> first.</div>}
-            <div className="bill-items">
-              {priced.map((line, index) => <div className={`bill-item${line.product ? '' : ' empty'}`} key={line.key}>
-                <div className="bill-item-name">
-                  <select aria-label={`Product for item ${index + 1}`} value={line.productId} onChange={(e) => { const next = products.find((p) => p._id === e.target.value); setLine(line.key, { productId: e.target.value, price: next ? next.sellingPrice : '' }); }}>
-                    <option value="">Select a product…</option>
-                    {sortedProducts.map((p) => <option key={p._id} value={p._id}>{p.name}{Number(p.packSize) > 1 ? ` (pack of ${p.packSize})` : ''} · {p.sku}</option>)}
-                  </select>
-                  {line.product ? <small>HSN {line.product.hsn || '—'} · GST {line.gstRate}%{line.product.mrp ? ` · MRP ${money(line.product.mrp)}` : ''} · <span className={packsInStock(line.product) ? '' : 'out'}>{packsInStock(line.product)} in stock</span></small> : <small>Choose what you are selling.</small>}
-                </div>
-                <div className="bill-item-num"><small>Qty</small>
-                  <div className="qty-stepper">
-                    <button type="button" aria-label="Decrease quantity" disabled={line.quantity <= 1} onClick={() => setLine(line.key, { quantity: Math.max(1, (Number(line.quantity) || 1) - 1) })}><Minus size={12} /></button>
-                    <input type="number" min="1" step="1" inputMode="numeric" aria-label="Quantity" value={lines[index].quantity} onChange={(e) => setLine(line.key, { quantity: e.target.value })} />
-                    <button type="button" aria-label="Increase quantity" onClick={() => setLine(line.key, { quantity: (Number(line.quantity) || 0) + 1 })}><Plus size={12} /></button>
-                  </div>
-                </div>
-                <div className="bill-item-num"><small>Price (incl. GST)</small><div className="price-input"><IndianRupee size={11} /><input type="number" min="0" step="0.01" inputMode="decimal" aria-label="Price" value={lines[index].price} placeholder="0.00" onChange={(e) => setLine(line.key, { price: e.target.value })} /></div></div>
-                <div className="bill-item-num total"><small>Amount</small>{money((Number(line.price) || 0) * (Number(line.quantity) || 0))}</div>
-                <button type="button" className="bill-item-remove" aria-label={`Remove item ${index + 1}`} disabled={lines.length === 1} onClick={() => setLines(lines.filter((l) => l.key !== line.key))}><Trash2 size={14} /></button>
-              </div>)}
-            </div>
-            <button type="button" className="bill-add-line" onClick={() => setLines([...lines, newLine()])}><Plus size={14} /> Add another item</button>
-            <p className="form-note">Making a bill here does not change stock. To reduce stock, record a sale and bill it from “Ready to bill”.</p>
-          </section>
-        </div>
-        <aside className="bill-side"><TotalsCard totals={totals} interState={interState} /></aside>
-      </div>
-      <Footer busy={busy} close={close} submit={`Create bill · ${money(totals.grandTotal)}`} disabled={Boolean(hint) || !customers.length} hint={hint} />
-    </form>
-  </ModalShell>;
+function GstSwitch({ on, onChange }) {
+  return <label className={`gst-switch${on ? ' on' : ''}`}>
+    <span><b>GST {BILL_GST_RATE}%</b><small>{on ? 'Included in prices' : 'No GST on this bill'}</small></span>
+    <input type="checkbox" role="switch" checked={on} onChange={(e) => onChange(e.target.checked)} />
+    <i aria-hidden="true" />
+  </label>;
 }
 
-// A simple bill with no GST: buyer details typed in, products from inventory, prices entered by hand.
-export function PlainBillForm({ products = [], customers = [], busy, error, onCreate, close }) {
-  const [buyer, setBuyer] = useState({ name: '', phone: '', address: '' });
-  const [pickedId, setPickedId] = useState('');
+// One bill form for both kinds of bill. With GST on, prices are GST-inclusive and 18% is split out
+// as CGST + SGST (or IGST); with it off, the bill is a plain bill with no tax.
+export function BillForm({ products = [], customers = [], settings, initialCustomerId = '', busy, error, onCreate, close }) {
+  const startCustomer = customers.find((c) => c._id === initialCustomerId);
+  const [withGst, setWithGst] = useState(true);
+  const [pickedId, setPickedId] = useState(startCustomer?._id || '');
+  const [buyer, setBuyer] = useState(() => startCustomer ? { ...emptyCustomer(), ...pick(startCustomer) } : emptyCustomer(settings?.state || ''));
   const [invoiceDate, setInvoiceDate] = useState(localDate);
   const [lines, setLines] = useState(() => [newLine()]);
   const sortedProducts = useMemo(() => [...products].sort((a, b) => a.name.localeCompare(b.name)), [products]);
@@ -327,72 +241,90 @@ export function PlainBillForm({ products = [], customers = [], busy, error, onCr
   const choose = (id) => {
     setPickedId(id);
     const match = customers.find((c) => c._id === id);
-    setBuyer(match ? { name: match.name || '', phone: match.phone || '', address: match.address || '' } : { name: '', phone: '', address: '' });
+    setBuyer(match ? { ...emptyCustomer(), ...pick(match) } : emptyCustomer(settings?.state || ''));
   };
   // Each product gets a unique suggestion label so typing or picking it links the inventory item.
   const labelFor = (p) => `${p.name}${Number(p.packSize) > 1 ? ` (pack of ${p.packSize})` : ''}`;
   const byLabel = useMemo(() => { const map = new Map(); sortedProducts.forEach((p) => { const label = labelFor(p); map.set(map.has(label) ? `${label} · ${p.sku}` : label, p); }); return map; }, [sortedProducts]);
-  const priced = lines.map((line) => { const name = (line.name || '').trim(); const product = byLabel.get(name); return { ...line, name, product, ready: Boolean(name), qty: Number(line.quantity), amount: (Number(line.price) || 0) * (Number(line.quantity) || 0) }; });
-  const exact = round2(priced.reduce((sum, line) => sum + (line.ready ? line.amount : 0), 0));
-  const grandTotal = Math.round(exact);
+  const setName = (line, name) => {
+    const product = byLabel.get(name.trim());
+    // Picking an inventory product fills in its selling price, unless a price was already typed.
+    setLine(line.key, { name, ...(product && line.price === '' ? { price: product.sellingPrice } : {}) });
+  };
+  const priced = lines.map((line) => {
+    const name = (line.name || '').trim();
+    return { ...line, name, product: byLabel.get(name), ready: Boolean(name), gstRate: withGst ? BILL_GST_RATE : 0, price: Number(line.price), quantity: Number(line.quantity) };
+  });
+  const interState = withGst && Boolean(settings?.state && buyer.state && settings.state !== buyer.state);
+  const totals = computeBill(priced.filter((line) => line.ready), interState);
   const phoneDigits = buyer.phone.replace(/\D/g, '');
-  const hint = !buyer.name.trim() ? 'Enter the name.'
+  const gstinError = withGst ? gstinProblem(buyer.gstin) : '';
+  const hint = !buyer.name.trim() ? 'Enter the buyer name.'
     : buyer.phone && phoneDigits.length !== 10 ? 'Mobile number must be 10 digits.'
-      : priced.some((line) => !line.ready) ? 'Enter a product name for every item, or remove empty items.'
-        : priced.some((line) => !(line.qty >= 1) || !Number.isInteger(line.qty)) ? 'Quantities must be whole numbers of 1 or more.'
-          : lines.some((line) => line.price === '' || !(Number(line.price) >= 0)) ? 'Enter a price for every item.' : '';
+      : withGst && !buyer.state ? 'Choose the buyer’s state (place of supply).'
+        : gstinError ? 'Fix the buyer GSTIN or clear it.'
+          : priced.some((line) => !line.ready) ? 'Enter a product name for every item, or remove empty items.'
+            : priced.some((line) => !(line.quantity >= 1) || !Number.isInteger(line.quantity)) ? 'Quantities must be whole numbers of 1 or more.'
+              : lines.some((line) => line.price === '' || !(Number(line.price) >= 0)) ? 'Enter a price for every item.' : '';
   const submit = (e) => {
     e.preventDefault();
     if (hint) return;
-    onCreate({ billType: 'plain', invoiceDate, customer: { name: buyer.name.trim(), phone: buyer.phone.trim(), address: buyer.address.trim() }, items: priced.map((line) => ({ productId: line.product?._id || '', name: line.product ? line.product.name : line.name, quantity: line.qty, price: Number(line.price) })) });
+    const customer = { name: buyer.name.trim(), phone: buyer.phone.trim(), address: buyer.address.trim() };
+    onCreate({
+      billType: withGst ? 'gst' : 'plain', gstRate: withGst ? BILL_GST_RATE : 0, invoiceDate,
+      customer: withGst ? { ...customer, gstin: buyer.gstin.trim().toUpperCase(), state: buyer.state } : customer,
+      items: priced.map((line) => ({ productId: line.product?._id || '', name: line.product ? line.product.name : line.name, quantity: line.quantity, price: line.price })),
+    });
   };
-  return <ModalShell wide eyebrow="BILL WITHOUT GST" title="New bill (without GST)" description="Type the buyer details, pick or type each product, and enter each price yourself. No GST is added." error={error} close={close}>
+  return <ModalShell wide eyebrow="BILLING" title="New bill" description="Type the buyer, pick or type each product, and use the GST switch to choose a GST or non-GST bill." error={error} close={close}>
+    {withGst && !settings?.gstin && <div className="bill-warning">Your GSTIN is not set yet — add it in <b>Business settings</b> so it prints on the bill.</div>}
     <form onSubmit={submit}>
       <div className="bill-layout">
         <div className="bill-main">
           <section className="bill-section">
-            <div className="bill-section-head"><h3><span>1</span> Bill to</h3><span className="supply-badge plain">No GST</span></div>
+            <div className="bill-section-head"><h3><span>1</span> Bill to</h3>{withGst ? <SupplyBadge interState={interState} known={Boolean(buyer.state)} /> : <span className="supply-badge plain">No GST</span>}</div>
             <div className="form-grid">
-              {customers.length > 0 && <label className="field full-field"><span>Fill from saved customer <small>optional</small></span><select value={pickedId} onChange={(e) => choose(e.target.value)}><option value="">— Type details below —</option>{customers.map((c) => <option key={c._id} value={c._id}>{c.name}{c.phone ? ` · ${c.phone}` : ''}</option>)}</select></label>}
-              <label className="field"><span>Name <b>*</b></span><input required autoFocus value={buyer.name} placeholder="e.g. Rahul Sharma" onChange={(e) => setField('name', e.target.value)} /></label>
+              {customers.length > 0 && <label className="field full-field"><span>Fill from saved customer <small>optional</small></span><select value={pickedId} onChange={(e) => choose(e.target.value)}><option value="">— Type details below —</option>{customers.map((c) => <option key={c._id} value={c._id}>{c.name}{c.phone ? ` · ${c.phone}` : ''}{c.gstin ? ` · ${c.gstin}` : ''}</option>)}</select></label>}
+              <label className="field"><span>Name <b>*</b></span><input required autoFocus value={buyer.name} placeholder="e.g. Rahul Traders" onChange={(e) => setField('name', e.target.value)} /></label>
               <label className="field"><span>Mobile</span><input type="tel" inputMode="numeric" maxLength={14} value={buyer.phone} placeholder="10-digit mobile" onChange={(e) => setField('phone', e.target.value.replace(/[^\d+\s-]/g, ''))} /></label>
+              {withGst && <>
+                <label className="field"><span>GSTIN <small>for business buyers</small></span><GstinInput value={buyer.gstin} onChange={(gstin) => setBuyer((current) => ({ ...current, gstin, state: stateFromGstin(gstin) || current.state }))} /></label>
+                <label className="field"><span>State <b>*</b></span><StateSelect required value={buyer.state} onChange={(value) => setField('state', value)} /></label>
+              </>}
               <label className="field full-field"><span>Address</span><textarea rows={2} value={buyer.address} placeholder="Street, city, PIN code" onChange={(e) => setField('address', e.target.value)} /></label>
             </div>
           </section>
           <section className="bill-section">
             <div className="bill-section-head"><h3><span>2</span> Items</h3><label className="field inline-field"><span>Bill date</span><input type="date" required value={invoiceDate} onChange={(e) => setInvoiceDate(e.target.value)} /></label></div>
-            <datalist id="plain-bill-products">{[...byLabel.keys()].map((label) => <option key={label} value={label} />)}</datalist>
+            <datalist id="bill-products">{[...byLabel.keys()].map((label) => <option key={label} value={label} />)}</datalist>
             <div className="bill-items">
               {priced.map((line, index) => <div className={`bill-item${line.ready ? '' : ' empty'}`} key={line.key}>
                 <div className="bill-item-name">
-                  <input className="bill-name-input" list="plain-bill-products" aria-label={`Product name for item ${index + 1}`} value={lines[index].name || ''} placeholder="Type or pick a product…" onChange={(e) => setLine(line.key, { name: e.target.value })} />
-                  {line.product ? <small>From inventory · SKU {line.product.sku} · <span className={packsInStock(line.product) ? '' : 'out'}>{packsInStock(line.product)} in stock</span></small> : line.ready ? <small>Custom item — not linked to inventory.</small> : <small>Type any name, or pick from your products.</small>}
+                  <input className="bill-name-input" list="bill-products" aria-label={`Product name for item ${index + 1}`} value={lines[index].name} placeholder="Type or pick a product…" onChange={(e) => setName(lines[index], e.target.value)} />
+                  {line.product ? <small>{[withGst && `HSN ${line.product.hsn || '—'}`, `SKU ${line.product.sku}`, line.product.mrp && `MRP ${money(line.product.mrp)}`].filter(Boolean).join(' · ')} · <span className={packsInStock(line.product) ? '' : 'out'}>{packsInStock(line.product)} in stock</span></small> : line.ready ? <small>Custom item — not linked to inventory.</small> : <small>Type any name, or pick from your products.</small>}
                 </div>
                 <div className="bill-item-num"><small>Qty</small>
                   <div className="qty-stepper">
-                    <button type="button" aria-label="Decrease quantity" disabled={line.qty <= 1} onClick={() => setLine(line.key, { quantity: Math.max(1, (line.qty || 1) - 1) })}><Minus size={12} /></button>
-                    <input type="number" min="1" step="1" inputMode="numeric" aria-label="Quantity" value={line.quantity} onChange={(e) => setLine(line.key, { quantity: e.target.value })} />
-                    <button type="button" aria-label="Increase quantity" onClick={() => setLine(line.key, { quantity: (line.qty || 0) + 1 })}><Plus size={12} /></button>
+                    <button type="button" aria-label="Decrease quantity" disabled={line.quantity <= 1} onClick={() => setLine(line.key, { quantity: Math.max(1, (line.quantity || 1) - 1) })}><Minus size={12} /></button>
+                    <input type="number" min="1" step="1" inputMode="numeric" aria-label="Quantity" value={lines[index].quantity} onChange={(e) => setLine(line.key, { quantity: e.target.value })} />
+                    <button type="button" aria-label="Increase quantity" onClick={() => setLine(line.key, { quantity: (line.quantity || 0) + 1 })}><Plus size={12} /></button>
                   </div>
                 </div>
-                <div className="bill-item-num"><small>Price <b className="req">*</b></small><div className="price-input"><IndianRupee size={11} /><input type="number" min="0" step="0.01" inputMode="decimal" aria-label="Price" value={line.price} placeholder="Enter price" onChange={(e) => setLine(line.key, { price: e.target.value })} /></div></div>
-                <div className="bill-item-num total"><small>Amount</small>{money(line.amount)}</div>
+                <div className="bill-item-num"><small>{withGst ? 'Price (incl. GST)' : 'Price'} <b className="req">*</b></small><div className="price-input"><IndianRupee size={11} /><input type="number" min="0" step="0.01" inputMode="decimal" aria-label="Price" value={lines[index].price} placeholder="Enter price" onChange={(e) => setLine(line.key, { price: e.target.value })} /></div></div>
+                <div className="bill-item-num total"><small>Amount</small>{money((line.price || 0) * (line.quantity || 0))}</div>
                 <button type="button" className="bill-item-remove" aria-label={`Remove item ${index + 1}`} disabled={lines.length === 1} onClick={() => setLines(lines.filter((l) => l.key !== line.key))}><Trash2 size={14} /></button>
               </div>)}
             </div>
             <button type="button" className="bill-add-line" onClick={() => setLines([...lines, newLine()])}><Plus size={14} /> Add another item</button>
-            <p className="form-note">Making a bill here does not change stock.</p>
+            <p className="form-note">Making a bill here does not change stock. To reduce stock, record a sale and bill it from “Ready to bill”.</p>
           </section>
         </div>
-        <aside className="bill-side"><div className="bill-totals">
-          <div><span>Items</span><b>{priced.filter((l) => l.product).length} line(s) · {priced.reduce((n, l) => n + (l.product ? l.qty || 0 : 0), 0)} qty</b></div>
-          <div><span>Subtotal</span><b>{money(exact)}</b></div>
-          <div><span>Round off</span><b>{money(round2(grandTotal - exact))}</b></div>
-          <div className="bill-grand"><span>Total</span><b>{money(grandTotal)}</b></div>
-          <p>{amountInWords(grandTotal)}</p>
-        </div></aside>
+        <aside className="bill-side">
+          <GstSwitch on={withGst} onChange={setWithGst} />
+          <TotalsCard totals={totals} interState={interState} withGst={withGst} />
+        </aside>
       </div>
-      <Footer busy={busy} close={close} submit={`Create bill · ${money(grandTotal)}`} disabled={Boolean(hint)} hint={hint} />
+      <Footer busy={busy} close={close} submit={`Create ${withGst ? 'GST bill' : 'bill'} · ${money(totals.grandTotal)}`} disabled={Boolean(hint)} hint={hint} />
     </form>
   </ModalShell>;
 }
@@ -400,7 +332,7 @@ export function PlainBillForm({ products = [], customers = [], busy, error, onCr
 const currentMonth = () => localDate().slice(0, 7);
 const monthOf = (value) => { const d = new Date(value); return Number.isNaN(d.getTime()) ? '' : new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 7); };
 
-export function Invoices({ invoices, sales = [], customers = [], loading, onOpen, onDelete, onCreate, openSettings, openCustomer, openBill, openPlainBill, onEditCustomer, onDeleteCustomer }) {
+export function Invoices({ invoices, sales = [], customers = [], loading, onOpen, onDelete, onCreate, openSettings, openCustomer, openBill, onEditCustomer, onDeleteCustomer }) {
   const [tab, setTab] = useState('invoices');
   const [query, setQuery] = useState('');
   const invoiced = new Set(invoices.map((invoice) => String(invoice.sale)));
@@ -420,7 +352,7 @@ export function Invoices({ invoices, sales = [], customers = [], loading, onOpen
   ];
   return <>
     <div className="page-heading"><div><div className="eyebrow">GST BILLING</div><h1>Invoices</h1><p>Create GST bills, manage customers, and print or save invoices as PDF.</p></div>
-      <div className="heading-actions"><button className="button secondary" onClick={openSettings}><Settings2 size={16} /> Business settings</button><button className="button secondary" onClick={() => openCustomer()}><UserPlus size={16} /> Add customer</button><button className="button secondary" onClick={() => openPlainBill()}><FileText size={16} /> Bill without GST</button><button className="button primary" onClick={() => openBill()}><Plus size={16} /> New GST bill</button></div></div>
+      <div className="heading-actions"><button className="button secondary" onClick={openSettings}><Settings2 size={16} /> Business settings</button><button className="button secondary" onClick={() => openCustomer()}><UserPlus size={16} /> Add customer</button><button className="button primary" onClick={() => openBill()}><Plus size={16} /> New bill</button></div></div>
 
     <div className="billing-stats">
       <div className="billing-stat"><span className="billing-stat-icon violet"><Receipt size={16} /></span><div><small>Invoices this month</small><strong>{thisMonth.length}</strong></div></div>
