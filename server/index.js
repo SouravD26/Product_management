@@ -25,7 +25,15 @@ const connectDatabase = async () => {
   const mongoUri = process.env.MONGODB_URI || (process.env.VERCEL ? '' : 'mongodb://127.0.0.1:27017/meridian');
   if (!mongoUri) throw new Error('MONGODB_URI is not configured. Add a MongoDB Atlas connection string in the Vercel project environment variables.');
   if (!mongoConnectionPromise) {
-    mongoConnectionPromise = mongoose.connect(mongoUri, { serverSelectionTimeoutMS: 10000, maxPoolSize: 10 })
+    // Every Vercel function instance opens its own pool, and the free M0 cluster
+    // allows only 500 connections in total. Keep each pool small and let idle
+    // sockets close so frozen/abandoned instances don't hold connections open.
+    mongoConnectionPromise = mongoose.connect(mongoUri, {
+      serverSelectionTimeoutMS: 10000,
+      maxPoolSize: process.env.VERCEL ? 3 : 10,
+      minPoolSize: 0,
+      maxIdleTimeMS: 10000,
+    })
       .catch((error) => { mongoConnectionPromise = undefined; throw error; });
   }
   await mongoConnectionPromise;
