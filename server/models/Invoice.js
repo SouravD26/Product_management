@@ -8,6 +8,8 @@ const invoiceItemSchema = new mongoose.Schema({
   quantity: { type: Number, required: true, min: 1 },
   mrp: { type: Number, default: 0 },
   price: { type: Number, default: 0 },
+  // Buying cost per pack when the bill was made; missing on older bills and on typed custom items.
+  buyPrice: { type: Number },
   rate: { type: Number, required: true },
   gstRate: { type: Number, default: 0 },
   taxableValue: { type: Number, required: true },

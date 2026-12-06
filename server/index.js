@@ -390,6 +390,61 @@ app.get('/api/reports/monthly', asyncRoute(async (req, res) => {
   res.json({ month: selected, totals, rows, daily: Object.values(daily).sort((a, b) => a.day - b.day) });
 }));
 
+// Bills (GST and without GST) between two dates, line by line, with buying cost and profit.
+// Feeds the Sales report and its Excel download, which also carries GST return summaries.
+app.get('/api/reports/sales', asyncRoute(async (req, res) => {
+  const isDay = (value) => /^\d{4}-\d{2}-\d{2}$/.test(value || '') && !Number.isNaN(new Date(`${value}T00:00:00.000Z`).getTime());
+  if (!isDay(req.query.from) || !isDay(req.query.to)) return res.status(400).json({ message: 'Choose a valid From and To date.' });
+  const start = new Date(`${req.query.from}T00:00:00.000Z`);
+  const end = new Date(`${req.query.to}T00:00:00.000Z`);
+  end.setUTCDate(end.getUTCDate() + 1);
+  if (end <= start) return res.status(400).json({ message: 'The To date must be on or after the From date.' });
+  if (end - start > 400 * 86_400_000) return res.status(400).json({ message: 'Choose a range of about a year or less.' });
+  const invoices = await Invoice.find({ invoiceDate: { $gte: start, $lt: end } }).sort({ invoiceDate: 1, invoiceNumber: 1 }).lean();
+
+  // Older bills did not save the buying cost: take it from the sale they came from, else the product's current cost.
+  const missing = invoices.flatMap((invoice) => invoice.items.filter((item) => item.buyPrice == null && item.sku).map((item) => ({ invoice, item })));
+  const saleIds = [...new Set(missing.filter(({ invoice }) => invoice.sale).map(({ invoice }) => String(invoice.sale)))];
+  const sales = new Map((saleIds.length ? await Sale.find({ _id: { $in: saleIds } }).select('items.sku items.buyPrice').lean() : []).map((sale) => [String(sale._id), sale]));
+  const skus = [...new Set(missing.map(({ item }) => item.sku))];
+  const productCost = new Map((skus.length ? await Product.find({ sku: { $in: skus } }).select('sku buyPrice').lean() : []).map((product) => [product.sku, product.buyPrice]));
+  const costOf = (invoice, item) => {
+    if (item.buyPrice != null) return { cost: item.buyPrice, source: 'bill' };
+    const fromSale = invoice.sale && sales.get(String(invoice.sale))?.items.find((line) => line.sku === item.sku)?.buyPrice;
+    if (fromSale != null) return { cost: fromSale, source: 'sale' };
+    if (item.sku && productCost.has(item.sku)) return { cost: productCost.get(item.sku), source: 'product' };
+    return { cost: null, source: 'unknown' };
+  };
+
+  const rows = invoices.flatMap((invoice) => invoice.items.map((item) => {
+    const gst = invoice.billType !== 'plain';
+    const { cost, source } = costOf(invoice, item);
+    const totalCost = cost == null ? null : round(cost * item.quantity);
+    const tax = round((item.cgst || 0) + (item.sgst || 0) + (item.igst || 0));
+    const taxableValue = gst ? item.taxableValue : item.total;
+    return {
+      date: invoice.invoiceDate, invoiceNumber: invoice.invoiceNumber, billType: gst ? 'gst' : 'plain',
+      customer: invoice.customer?.name || '', customerGstin: gst ? invoice.customer?.gstin || '' : '',
+      placeOfSupply: gst ? invoice.customer?.state || '' : '', interState: Boolean(invoice.interState),
+      name: item.name, sku: item.sku || '', hsn: item.hsn || '', quantity: item.quantity,
+      buyPrice: cost, totalCost, costSource: source,
+      sellingPrice: item.price || round(item.total / item.quantity), amount: item.total,
+      gstRate: gst ? item.gstRate : 0, taxableValue,
+      cgst: gst ? item.cgst || 0 : 0, sgst: gst ? item.sgst || 0 : 0, igst: gst ? item.igst || 0 : 0, tax: gst ? tax : 0,
+      // GST collected belongs to the government, so profit is counted on the value before GST.
+      profit: totalCost == null ? null : round(taxableValue - totalCost),
+    };
+  }));
+  const invoiceTotals = invoices.map((invoice) => ({
+    date: invoice.invoiceDate, invoiceNumber: invoice.invoiceNumber, billType: invoice.billType === 'plain' ? 'plain' : 'gst',
+    customer: invoice.customer?.name || '', customerGstin: invoice.billType === 'plain' ? '' : invoice.customer?.gstin || '',
+    placeOfSupply: invoice.billType === 'plain' ? '' : invoice.customer?.state || '', interState: Boolean(invoice.interState),
+    grandTotal: invoice.totals?.grandTotal || 0, roundOff: invoice.totals?.roundOff || 0,
+  }));
+  const seller = await getSettings();
+  res.json({ from: req.query.from, to: req.query.to, seller: { businessName: seller.businessName || '', gstin: seller.gstin || '', state: seller.state || '' }, rows, invoices: invoiceTotals });
+}));
+
 const settingsFields = ['businessName', 'logo', 'gstin', 'address', 'state', 'phone', 'email', 'invoicePrefix', 'bankDetails', 'terms'];
 const getSettings = async () => (await Settings.findOne({ key: 'business' }).lean()) || new Settings().toObject();
 const financialYear = (date) => {
@@ -478,7 +533,7 @@ app.post('/api/invoices', asyncRoute(async (req, res) => {
     if (!sale) return res.status(404).json({ message: 'Sale not found.' });
     // Older sales have no MRP saved; fall back to the product's current MRP.
     const saleProducts = new Map((await Product.find({ _id: { $in: sale.items.map((item) => item.product) } }).select('mrp').lean()).map((product) => [String(product._id), product.mrp]));
-    lines = sale.items.map((item) => ({ ...item, quantity: item.quantity - item.returnedQuantity, price: item.sellingPrice, mrp: item.mrp || saleProducts.get(String(item.product)) }));
+    lines = sale.items.map((item) => ({ ...item, quantity: item.quantity - item.returnedQuantity, price: item.sellingPrice, mrp: item.mrp || saleProducts.get(String(item.product)), buyPrice: item.buyPrice }));
   } else {
     if (!Array.isArray(req.body.items) || !req.body.items.length) return res.status(400).json({ message: 'Add at least one product to the bill.' });
     lines = [];
@@ -501,7 +556,7 @@ app.post('/api/invoices', asyncRoute(async (req, res) => {
       if (!Number.isInteger(quantity) || quantity < 1) return res.status(400).json({ message: 'Quantities must be whole numbers greater than zero.' });
       if (!(price >= 0)) return res.status(400).json({ message: 'Enter a valid price.' });
       if (billType === 'plain' && (requested.price === '' || requested.price === null || requested.price === undefined)) return res.status(400).json({ message: 'Enter a price for every item.' });
-      lines.push({ name: billType === 'plain' && typedName ? typedName : product.name, sku: product.sku, hsn: product.hsn, packSize: product.packSize, gstRate: lineRate(product), quantity, price, mrp: product.mrp });
+      lines.push({ name: billType === 'plain' && typedName ? typedName : product.name, sku: product.sku, hsn: product.hsn, packSize: product.packSize, gstRate: lineRate(product), quantity, price, mrp: product.mrp, buyPrice: product.buyPrice });
     }
   }
   const seller = await getSettings();
@@ -520,7 +575,7 @@ app.post('/api/invoices', asyncRoute(async (req, res) => {
     const half = round(tax / 2);
     return {
       name: item.name, sku: item.sku, hsn: item.hsn, packSize: item.packSize, quantity, gstRate, total,
-      price: item.price, mrp: Number(item.mrp || item.price),
+      price: item.price, mrp: Number(item.mrp || item.price), buyPrice: item.buyPrice,
       rate: round(taxableValue / quantity), taxableValue,
       cgst: interState ? 0 : half, sgst: interState ? 0 : round(tax - half), igst: interState ? tax : 0,
     };

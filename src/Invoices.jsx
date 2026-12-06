@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  ArrowRight, Building2, Check, ClipboardList, FileText, IndianRupee, LoaderCircle, Minus, Pencil, Plus,
+  ArrowRight, Building2, Check, ClipboardList, FileSpreadsheet, FileText, IndianRupee, LoaderCircle, Minus, Pencil, Plus,
   Printer, Receipt, Search, Settings2, Trash2, UserPlus, Users, X,
 } from 'lucide-react';
 import logoUrl from './assets/logobr.png';
@@ -67,7 +67,7 @@ const computeBill = (lines, interState) => {
   };
 };
 
-function ModalShell({ eyebrow, title, description, error, close, wide, children }) {
+export function ModalShell({ eyebrow, title, description, error, close, wide, children }) {
   useEffect(() => {
     const onKeyDown = (event) => { if (event.key === 'Escape') close(); };
     window.addEventListener('keydown', onKeyDown);
@@ -332,7 +332,7 @@ export function BillForm({ products = [], customers = [], settings, initialCusto
 const currentMonth = () => localDate().slice(0, 7);
 const monthOf = (value) => { const d = new Date(value); return Number.isNaN(d.getTime()) ? '' : new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 7); };
 
-export function Invoices({ invoices, sales = [], customers = [], loading, onOpen, onDelete, onCreate, openSettings, openCustomer, openBill, onEditCustomer, onDeleteCustomer }) {
+export function Invoices({ invoices, sales = [], customers = [], loading, onOpen, onDelete, onCreate, openSettings, openSalesReport, openCustomer, openBill, onEditCustomer, onDeleteCustomer }) {
   const [tab, setTab] = useState('invoices');
   const [query, setQuery] = useState('');
   const invoiced = new Set(invoices.map((invoice) => String(invoice.sale)));
@@ -352,7 +352,7 @@ export function Invoices({ invoices, sales = [], customers = [], loading, onOpen
   ];
   return <>
     <div className="page-heading"><div><div className="eyebrow">GST BILLING</div><h1>Invoices</h1><p>Create GST bills, manage customers, and print or save invoices as PDF.</p></div>
-      <div className="heading-actions"><button className="button secondary" onClick={openSettings}><Settings2 size={16} /> Business settings</button><button className="button secondary" onClick={() => openCustomer()}><UserPlus size={16} /> Add customer</button><button className="button primary" onClick={() => openBill()}><Plus size={16} /> New bill</button></div></div>
+      <div className="heading-actions"><button className="button secondary" onClick={openSalesReport}><FileSpreadsheet size={16} /> Sales report</button><button className="button secondary" onClick={openSettings}><Settings2 size={16} /> Business settings</button><button className="button secondary" onClick={() => openCustomer()}><UserPlus size={16} /> Add customer</button><button className="button primary" onClick={() => openBill()}><Plus size={16} /> New bill</button></div></div>
 
     <div className="billing-stats">
       <div className="billing-stat"><span className="billing-stat-icon violet"><Receipt size={16} /></span><div><small>Invoices this month</small><strong>{thisMonth.length}</strong></div></div>
