@@ -428,7 +428,8 @@ app.get('/api/reports/sales', asyncRoute(async (req, res) => {
       placeOfSupply: gst ? invoice.customer?.state || '' : '', interState: Boolean(invoice.interState),
       name: item.name, sku: item.sku || '', hsn: item.hsn || '', quantity: item.quantity,
       buyPrice: cost, totalCost, costSource: source,
-      sellingPrice: item.price || round(item.total / item.quantity), amount: item.total,
+      // Price per unit before GST, the same for bills whose prices included GST and bills that added it.
+      unitPrice: item.rate ?? round(item.taxableValue / item.quantity), amount: item.total,
       gstRate: gst ? item.gstRate : 0, taxableValue,
       cgst: gst ? item.cgst || 0 : 0, sgst: gst ? item.sgst || 0 : 0, igst: gst ? item.igst || 0 : 0, tax: gst ? tax : 0,
       // GST collected belongs to the government, so profit is counted on the value before GST.
@@ -547,7 +548,7 @@ app.post('/api/invoices', asyncRoute(async (req, res) => {
         if (!typedName) return res.status(400).json({ message: 'Enter a product name for every line.' });
         if (!Number.isInteger(quantity) || quantity < 1) return res.status(400).json({ message: 'Quantities must be whole numbers greater than zero.' });
         if (requested.price === '' || requested.price == null || !(price >= 0)) return res.status(400).json({ message: 'Enter a price for every item.' });
-        lines.push({ name: typedName, sku: '', hsn: '', packSize: 1, gstRate: lineRate(null), quantity, price, mrp: price });
+        lines.push({ name: typedName, sku: '', hsn: billType === 'plain' ? '' : String(requested.hsn || '').replace(/\D/g, '').slice(0, 8), packSize: 1, gstRate: lineRate(null), quantity, price, mrp: price });
         continue;
       }
       if (!product) return res.status(404).json({ message: 'Choose a valid product for every line.' });

@@ -63,6 +63,8 @@ export const summarize = (report) => {
 
 // ---------- Excel ----------
 const MONEY = '#,##0.00';
+// GSTR-1 lists inter-state bills above this value to unregistered buyers one by one (B2CL).
+const B2CL_LIMIT = 100000;
 const styleHeader = (row) => {
   row.font = { bold: true, color: { argb: 'FFFFFFFF' } };
   row.alignment = { vertical: 'middle', wrapText: true };
@@ -163,7 +165,7 @@ export const buildWorkbook = async (report, s) => {
     { header: 'Customer', key: 'customer', width: 22 }, { header: 'Customer GSTIN', key: 'customerGstin', width: 18 }, { header: 'Place of supply', key: 'placeLabel', width: 18 },
     { header: 'Product', key: 'name', width: 30 }, { header: 'HSN', key: 'hsn', width: 10 }, { header: 'Qty', key: 'quantity', width: 7, sum: true, number: true },
     { header: 'Buying cost / unit', key: 'buyPrice', width: 13, money: true, noSum: true }, { header: 'Buying cost', key: 'totalCost', width: 13, money: true },
-    { header: 'Selling price / unit', key: 'sellingPrice', width: 13, money: true, noSum: true }, { header: 'Sale amount', key: 'amount', width: 13, money: true },
+    { header: 'Selling price / unit (before GST)', key: 'unitPrice', width: 14, money: true, noSum: true }, { header: 'Sale amount', key: 'amount', width: 13, money: true },
     { header: 'GST %', key: 'gstRate', width: 7 }, { header: 'Taxable value', key: 'taxableValue', width: 13, money: true },
     { header: 'CGST', key: 'cgst', width: 11, money: true }, { header: 'SGST', key: 'sgst', width: 11, money: true }, { header: 'IGST', key: 'igst', width: 11, money: true },
     { header: 'Total GST', key: 'tax', width: 12, money: true }, { header: 'Profit', key: 'profit', width: 12, money: true }, { header: 'Cost note', key: 'costNote', width: 20 },
@@ -186,9 +188,25 @@ export const buildWorkbook = async (report, s) => {
     { header: 'IGST', key: 'igst', width: 12, money: true }, { header: 'CGST', key: 'cgst', width: 12, money: true }, { header: 'SGST', key: 'sgst', width: 12, money: true },
   ], [...b2bMap.values()].map((g) => ({ ...g, invoiceValue: invoiceValue.get(g.invoiceNumber) || 0 })));
 
-  // 5. GSTR-1 B2C (small): GST bills without a buyer GSTIN, grouped by place of supply and rate.
+  // 5. GSTR-1 B2C. Inter-state bills over Rs 1 lakh to buyers without a GSTIN go bill by bill (B2CL);
+  // the rest are grouped by place of supply and rate (B2CS).
+  const isB2cl = (r) => r.interState && (invoiceValue.get(r.invoiceNumber) || 0) > B2CL_LIMIT;
+  const b2clMap = new Map();
+  rows.filter((r) => r.billType === 'gst' && !r.customerGstin && isB2cl(r)).forEach((r) => {
+    const key = `${r.invoiceNumber}|${r.gstRate}`;
+    const g = b2clMap.get(key) || { invoiceNumber: r.invoiceNumber, day: r.day, invoiceValue: invoiceValue.get(r.invoiceNumber) || 0, placeLabel: r.placeLabel, gstRate: r.gstRate, taxableValue: 0, igst: 0 };
+    ['taxableValue', 'igst'].forEach((k) => { g[k] = round2(g[k] + r[k]); });
+    b2clMap.set(key, g);
+  });
+  if (b2clMap.size) {
+    addTable(wb.addWorksheet('GSTR-1 B2CL'), [
+      { header: 'Invoice number', key: 'invoiceNumber', width: 18 }, { header: 'Invoice date', key: 'day', width: 12, date: true },
+      { header: 'Invoice value', key: 'invoiceValue', width: 14, money: true, noSum: true }, { header: 'Place of supply', key: 'placeLabel', width: 22 },
+      { header: 'Rate %', key: 'gstRate', width: 8 }, { header: 'Taxable value', key: 'taxableValue', width: 14, money: true }, { header: 'IGST', key: 'igst', width: 12, money: true },
+    ], [...b2clMap.values()]);
+  }
   const b2cMap = new Map();
-  rows.filter((r) => r.billType === 'gst' && !r.customerGstin).forEach((r) => {
+  rows.filter((r) => r.billType === 'gst' && !r.customerGstin && !isB2cl(r)).forEach((r) => {
     const key = `${r.placeLabel}|${r.gstRate}`;
     const g = b2cMap.get(key) || { type: 'OE', placeLabel: r.placeLabel, gstRate: r.gstRate, supply: r.interState ? 'Inter-state' : 'Intra-state', taxableValue: 0, igst: 0, cgst: 0, sgst: 0 };
     ['taxableValue', 'igst', 'cgst', 'sgst'].forEach((k) => { g[k] = round2(g[k] + r[k]); });

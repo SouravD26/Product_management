@@ -218,7 +218,7 @@ export function CustomerForm({ customer, busy, error, onSave, close }) {
   </ModalShell>;
 }
 
-const newLine = () => ({ key: Math.random().toString(36).slice(2), name: '', quantity: 1, price: '' });
+const newLine = () => ({ key: Math.random().toString(36).slice(2), name: '', hsn: '', quantity: 1, price: '' });
 const packsInStock = (product) => Math.floor(Number(product.quantity || 0) / Number(product.packSize || 1));
 // GST charged on bills made from the New bill form. Prices typed there already include it.
 const BILL_GST_RATE = 18;
@@ -278,7 +278,7 @@ export function BillForm({ products = [], customers = [], settings, initialCusto
     onCreate({
       billType: withGst ? 'gst' : 'plain', gstRate: withGst ? BILL_GST_RATE : 0, gstOnTop: true, invoiceDate,
       customer: withGst ? { ...customer, gstin: buyer.gstin.trim().toUpperCase(), state: buyer.state } : customer,
-      items: priced.map((line) => ({ productId: line.product?._id || '', name: line.product ? line.product.name : line.name, quantity: line.quantity, price: line.price })),
+      items: priced.map((line) => ({ productId: line.product?._id || '', name: line.product ? line.product.name : line.name, hsn: line.product ? undefined : line.hsn, quantity: line.quantity, price: line.price })),
     });
   };
   return <ModalShell wide eyebrow="BILLING" title="New bill" description="Type the buyer, pick or type each product, and use the GST switch to choose a GST or non-GST bill." error={error} close={close}>
@@ -306,7 +306,7 @@ export function BillForm({ products = [], customers = [], settings, initialCusto
               {priced.map((line, index) => <div className={`bill-item${line.ready ? '' : ' empty'}`} key={line.key}>
                 <div className="bill-item-name">
                   <input className="bill-name-input" list="bill-products" aria-label={`Product name for item ${index + 1}`} value={lines[index].name} placeholder="Type or pick a product…" onChange={(e) => setName(lines[index], e.target.value)} />
-                  {line.product ? <small>{[withGst && `HSN ${line.product.hsn || '—'}`, `SKU ${line.product.sku}`, line.product.mrp && `MRP ${money(line.product.mrp)}`].filter(Boolean).join(' · ')} · <span className={packsInStock(line.product) ? '' : 'out'}>{packsInStock(line.product)} in stock</span></small> : line.ready ? <small>Custom item — not linked to inventory.</small> : <small>Type any name, or pick from your products.</small>}
+                  {line.product ? <small>{[withGst && `HSN ${line.product.hsn || '—'}`, `SKU ${line.product.sku}`, line.product.mrp && `MRP ${money(line.product.mrp)}`].filter(Boolean).join(' · ')} · <span className={packsInStock(line.product) ? '' : 'out'}>{packsInStock(line.product)} in stock</span></small> : line.ready ? <small>Custom item{withGst ? <> · HSN <input className="bill-hsn-input" aria-label={`HSN code for item ${index + 1}`} inputMode="numeric" maxLength={8} placeholder="e.g. 3924" value={lines[index].hsn} onChange={(e) => setLine(line.key, { hsn: e.target.value.replace(/\D/g, '') })} /></> : ' — not linked to inventory.'}</small> : <small>Type any name, or pick from your products.</small>}
                 </div>
                 <div className="bill-item-num"><small>Qty</small>
                   <div className="qty-stepper">
@@ -434,7 +434,7 @@ export function InvoiceView({ invoice, close }) {
   }, {})).sort((a, b) => a.gstRate - b.gstRate);
   const quantity = invoice.items.reduce((sum, item) => sum + item.quantity, 0);
   const tax = (item) => item.cgst + item.sgst + item.igst;
-  const savings = invoice.items.reduce((sum, item) => sum + Math.max(0, (item.mrp || 0) - (item.price || 0)) * item.quantity, 0);
+  const savings = invoice.items.reduce((sum, item) => sum + Math.max(0, (item.mrp || 0) * item.quantity - item.total), 0);
   return <div className="invoice-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) close(); }}>
     <div className="invoice-toolbar">
       <div className="inv-toolbar-title"><strong>{invoice.invoiceNumber}</strong><span>{customer.name} · {money(totals.grandTotal)}</span></div>
@@ -465,7 +465,7 @@ export function InvoiceView({ invoice, close }) {
           <td className="inv-center">{item.hsn || '—'}</td>
           <td className="inv-center">{item.quantity}</td>
           <td>{item.mrp ? money(item.mrp) : '—'}</td>
-          <td>{money(item.price || item.total / item.quantity)}</td>
+          <td>{money(item.rate ?? item.total / item.quantity)}</td>
           <td>{money(item.taxableValue)}</td>
           <td>{money(tax(item))}<small>@ {item.gstRate}%</small></td>
           <td className="inv-strong">{money(item.total)}</td>

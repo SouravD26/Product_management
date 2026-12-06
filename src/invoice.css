@@ -238,3 +238,5 @@
 .sr-stats .sr-profit strong{color:#237a5f}
 .sr-table{max-height:340px;overflow:auto;border:1px solid #ececf1;border-radius:10px}
 @media (max-width:820px){.sr-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.bill-hsn-input{width:72px;height:20px;margin-left:3px;padding:0 5px;border:1px solid #e1e1e8;border-radius:4px;font-size:10px;color:#3a3a46;outline:0}
+.bill-hsn-input:focus{border-color:#998de5}
