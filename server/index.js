@@ -565,13 +565,16 @@ app.post('/api/invoices', asyncRoute(async (req, res) => {
   const interState = billType === 'gst' && Boolean(seller.state && customer.state && seller.state !== customer.state);
 
   // Selling prices are GST-inclusive, so the taxable value is backed out of each line total.
+  // The New bill form sends prices before GST instead (gstOnTop), and GST is added to them.
+  const gstOnTop = !saleId && req.body.gstOnTop === true;
   const items = lines.map((item) => {
     const { quantity } = item;
     if (quantity <= 0) return null;
-    const total = round(item.price * quantity);
+    const gross = round(item.price * quantity);
     const gstRate = Number(item.gstRate || 0);
-    const taxableValue = round(total / (1 + gstRate / 100));
-    const tax = round(total - taxableValue);
+    const taxableValue = gstOnTop ? gross : round(gross / (1 + gstRate / 100));
+    const tax = gstOnTop ? round(gross * gstRate / 100) : round(gross - taxableValue);
+    const total = gstOnTop ? round(gross + tax) : gross;
     const half = round(tax / 2);
     return {
       name: item.name, sku: item.sku, hsn: item.hsn, packSize: item.packSize, quantity, gstRate, total,

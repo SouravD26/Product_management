@@ -48,12 +48,17 @@ export const amountInWords = (amount) => {
 const localDate = () => { const now = new Date(); return new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10); };
 const round2 = (value) => Math.round((value + Number.EPSILON) * 100) / 100;
 
-// Same GST-inclusive maths the server uses, so the preview matches the printed bill.
-const computeBill = (lines, interState) => {
+// Same maths the server uses, so the preview matches the printed bill. Prices include GST,
+// unless gstOnTop is set: then the price is before GST and GST is added to it.
+const lineAmounts = (price, quantity, gstRate, gstOnTop) => {
+  const gross = round2(price * quantity);
+  if (gstOnTop) { const tax = round2(gross * (gstRate || 0) / 100); return { taxableValue: gross, tax, total: round2(gross + tax) }; }
+  const taxableValue = round2(gross / (1 + (gstRate || 0) / 100));
+  return { taxableValue, tax: round2(gross - taxableValue), total: gross };
+};
+const computeBill = (lines, interState, gstOnTop = false) => {
   const items = lines.filter((line) => line.quantity > 0 && line.price >= 0).map((line) => {
-    const total = round2(line.price * line.quantity);
-    const taxableValue = round2(total / (1 + (line.gstRate || 0) / 100));
-    const tax = round2(total - taxableValue);
+    const { total, taxableValue, tax } = lineAmounts(line.price, line.quantity, line.gstRate, gstOnTop);
     const half = round2(tax / 2);
     return { ...line, total, taxableValue, cgst: interState ? 0 : half, sgst: interState ? 0 : round2(tax - half), igst: interState ? tax : 0 };
   });
@@ -220,14 +225,14 @@ const BILL_GST_RATE = 18;
 
 function GstSwitch({ on, onChange }) {
   return <label className={`gst-switch${on ? ' on' : ''}`}>
-    <span><b>GST {BILL_GST_RATE}%</b><small>{on ? 'Included in prices' : 'No GST on this bill'}</small></span>
+    <span><b>GST {BILL_GST_RATE}%</b><small>{on ? 'Added to prices' : 'No GST on this bill'}</small></span>
     <input type="checkbox" role="switch" checked={on} onChange={(e) => onChange(e.target.checked)} />
     <i aria-hidden="true" />
   </label>;
 }
 
-// One bill form for both kinds of bill. With GST on, prices are GST-inclusive and 18% is split out
-// as CGST + SGST (or IGST); with it off, the bill is a plain bill with no tax.
+// One bill form for both kinds of bill. Prices are typed before GST. With GST on, 18% is added
+// on top as CGST + SGST (or IGST); with it off, the bill is a plain bill with no tax.
 export function BillForm({ products = [], customers = [], settings, initialCustomerId = '', busy, error, onCreate, close }) {
   const startCustomer = customers.find((c) => c._id === initialCustomerId);
   const [withGst, setWithGst] = useState(true);
@@ -256,7 +261,7 @@ export function BillForm({ products = [], customers = [], settings, initialCusto
     return { ...line, name, product: byLabel.get(name), ready: Boolean(name), gstRate: withGst ? BILL_GST_RATE : 0, price: Number(line.price), quantity: Number(line.quantity) };
   });
   const interState = withGst && Boolean(settings?.state && buyer.state && settings.state !== buyer.state);
-  const totals = computeBill(priced.filter((line) => line.ready), interState);
+  const totals = computeBill(priced.filter((line) => line.ready), interState, true);
   const phoneDigits = buyer.phone.replace(/\D/g, '');
   const gstinError = withGst ? gstinProblem(buyer.gstin) : '';
   const hint = !buyer.name.trim() ? 'Enter the buyer name.'
@@ -271,7 +276,7 @@ export function BillForm({ products = [], customers = [], settings, initialCusto
     if (hint) return;
     const customer = { name: buyer.name.trim(), phone: buyer.phone.trim(), address: buyer.address.trim() };
     onCreate({
-      billType: withGst ? 'gst' : 'plain', gstRate: withGst ? BILL_GST_RATE : 0, invoiceDate,
+      billType: withGst ? 'gst' : 'plain', gstRate: withGst ? BILL_GST_RATE : 0, gstOnTop: true, invoiceDate,
       customer: withGst ? { ...customer, gstin: buyer.gstin.trim().toUpperCase(), state: buyer.state } : customer,
       items: priced.map((line) => ({ productId: line.product?._id || '', name: line.product ? line.product.name : line.name, quantity: line.quantity, price: line.price })),
     });
@@ -310,8 +315,8 @@ export function BillForm({ products = [], customers = [], settings, initialCusto
                     <button type="button" aria-label="Increase quantity" onClick={() => setLine(line.key, { quantity: (line.quantity || 0) + 1 })}><Plus size={12} /></button>
                   </div>
                 </div>
-                <div className="bill-item-num"><small>{withGst ? 'Price (incl. GST)' : 'Price'} <b className="req">*</b></small><div className="price-input"><IndianRupee size={11} /><input type="number" min="0" step="0.01" inputMode="decimal" aria-label="Price" value={lines[index].price} placeholder="Enter price" onChange={(e) => setLine(line.key, { price: e.target.value })} /></div></div>
-                <div className="bill-item-num total"><small>Amount</small>{money((line.price || 0) * (line.quantity || 0))}</div>
+                <div className="bill-item-num"><small>Price <b className="req">*</b></small><div className="price-input"><IndianRupee size={11} /><input type="number" min="0" step="0.01" inputMode="decimal" aria-label="Price" value={lines[index].price} placeholder="Enter price" onChange={(e) => setLine(line.key, { price: e.target.value })} /></div></div>
+                <div className="bill-item-num total"><small>{withGst ? 'Amount + GST' : 'Amount'}</small>{money(lineAmounts(line.price || 0, line.quantity || 0, line.gstRate, true).total)}</div>
                 <button type="button" className="bill-item-remove" aria-label={`Remove item ${index + 1}`} disabled={lines.length === 1} onClick={() => setLines(lines.filter((l) => l.key !== line.key))}><Trash2 size={14} /></button>
               </div>)}
             </div>
