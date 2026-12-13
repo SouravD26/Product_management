@@ -219,27 +219,38 @@ export function CustomerForm({ customer, busy, error, onSave, close }) {
 }
 
 const newLine = () => ({ key: Math.random().toString(36).slice(2), name: '', hsn: '', quantity: 1, price: '' });
+const lineFromItem = (item) => ({
+  ...newLine(), name: item.name, hsn: item.hsn || '', quantity: item.quantity, price: item.price, gstRate: item.gstRate,
+  kept: { name: item.name, sku: item.sku || '', packSize: item.packSize || 1, mrp: item.mrp, buyPrice: item.buyPrice },
+});
+const dateInput = (value) => { const d = new Date(value); return Number.isNaN(d.getTime()) ? localDate() : new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 10); };
 const packsInStock = (product) => Math.floor(Number(product.quantity || 0) / Number(product.packSize || 1));
 // GST charged on bills made from the New bill form. Prices typed there already include it.
 const BILL_GST_RATE = 18;
 
-function GstSwitch({ on, onChange }) {
-  return <label className={`gst-switch${on ? ' on' : ''}`}>
-    <span><b>GST {BILL_GST_RATE}%</b><small>{on ? 'Added to prices' : 'No GST on this bill'}</small></span>
-    <input type="checkbox" role="switch" checked={on} onChange={(e) => onChange(e.target.checked)} />
+function GstSwitch({ on, onChange, disabled, note }) {
+  return <label className={`gst-switch${on ? ' on' : ''}`} title={disabled ? 'A bill cannot switch between GST and non-GST after it is made, because each kind has its own number series.' : undefined}>
+    <span><b>{note ? 'GST' : `GST ${BILL_GST_RATE}%`}</b><small>{note || (on ? 'Added to prices' : 'No GST on this bill')}</small></span>
+    <input type="checkbox" role="switch" checked={on} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
     <i aria-hidden="true" />
   </label>;
 }
 
 // One bill form for both kinds of bill. Prices are typed before GST. With GST on, 18% is added
 // on top as CGST + SGST (or IGST); with it off, the bill is a plain bill with no tax.
-export function BillForm({ products = [], customers = [], settings, initialCustomerId = '', busy, error, onCreate, close }) {
+// Given an issued bill (invoice), the form edits it instead: the bill number and GST/non-GST type stay fixed.
+export function BillForm({ products = [], customers = [], settings, initialCustomerId = '', invoice, busy, error, onCreate, close }) {
+  const editing = Boolean(invoice);
   const startCustomer = customers.find((c) => c._id === initialCustomerId);
-  const [withGst, setWithGst] = useState(true);
+  const [withGst, setWithGst] = useState(() => editing ? invoice.billType !== 'plain' : true);
   const [pickedId, setPickedId] = useState(startCustomer?._id || '');
-  const [buyer, setBuyer] = useState(() => startCustomer ? { ...emptyCustomer(), ...pick(startCustomer) } : emptyCustomer(settings?.state || ''));
-  const [invoiceDate, setInvoiceDate] = useState(localDate);
-  const [lines, setLines] = useState(() => [newLine()]);
+  const [buyer, setBuyer] = useState(() => editing ? { ...emptyCustomer(), ...pick(invoice.customer || {}) } : startCustomer ? { ...emptyCustomer(), ...pick(startCustomer) } : emptyCustomer(settings?.state || ''));
+  const [invoiceDate, setInvoiceDate] = useState(() => editing ? dateInput(invoice.invoiceDate) : localDate());
+  const [lines, setLines] = useState(() => editing ? invoice.items.map(lineFromItem) : [newLine()]);
+  // Bills made from a sale (and older direct bills) have GST-inclusive prices; keep them that way when editing.
+  const [pricesIncludeGst] = useState(() => editing && invoice.billType !== 'plain' && !invoice.items.every((item) => Math.abs(item.taxableValue - round2(item.price * item.quantity)) < 0.011));
+  const gstOnTop = !pricesIncludeGst;
+  const sellerState = editing ? invoice.seller?.state : settings?.state;
   const sortedProducts = useMemo(() => [...products].sort((a, b) => a.name.localeCompare(b.name)), [products]);
   const setField = (key, value) => setBuyer((current) => ({ ...current, [key]: value }));
   const setLine = (key, patch) => setLines((current) => current.map((line) => line.key === key ? { ...line, ...patch } : line));
@@ -258,10 +269,12 @@ export function BillForm({ products = [], customers = [], settings, initialCusto
   };
   const priced = lines.map((line) => {
     const name = (line.name || '').trim();
-    return { ...line, name, product: byLabel.get(name), ready: Boolean(name), gstRate: withGst ? BILL_GST_RATE : 0, price: Number(line.price), quantity: Number(line.quantity) };
+    // A line kept from the bill being edited stays as it was until its name is changed.
+    const kept = line.kept && name === line.kept.name ? line.kept : null;
+    return { ...line, name, kept, product: kept ? undefined : byLabel.get(name), ready: Boolean(name), gstRate: withGst ? Number(line.gstRate ?? BILL_GST_RATE) : 0, price: Number(line.price), quantity: Number(line.quantity) };
   });
-  const interState = withGst && Boolean(settings?.state && buyer.state && settings.state !== buyer.state);
-  const totals = computeBill(priced.filter((line) => line.ready), interState, true);
+  const interState = withGst && Boolean(sellerState && buyer.state && sellerState !== buyer.state);
+  const totals = computeBill(priced.filter((line) => line.ready), interState, gstOnTop);
   const phoneDigits = buyer.phone.replace(/\D/g, '');
   const gstinError = withGst ? gstinProblem(buyer.gstin) : '';
   const hint = !buyer.name.trim() ? 'Enter the buyer name.'
@@ -276,13 +289,18 @@ export function BillForm({ products = [], customers = [], settings, initialCusto
     if (hint) return;
     const customer = { name: buyer.name.trim(), phone: buyer.phone.trim(), address: buyer.address.trim() };
     onCreate({
-      billType: withGst ? 'gst' : 'plain', gstRate: withGst ? BILL_GST_RATE : 0, gstOnTop: true, invoiceDate,
+      billType: withGst ? 'gst' : 'plain', gstRate: withGst ? BILL_GST_RATE : 0, gstOnTop, invoiceDate,
       customer: withGst ? { ...customer, gstin: buyer.gstin.trim().toUpperCase(), state: buyer.state } : customer,
-      items: priced.map((line) => ({ productId: line.product?._id || '', name: line.product ? line.product.name : line.name, hsn: line.product ? undefined : line.hsn, quantity: line.quantity, price: line.price })),
+      items: priced.map((line) => ({
+        productId: line.product?._id || '', name: line.product ? line.product.name : line.name, hsn: line.product ? undefined : line.hsn, quantity: line.quantity, price: line.price,
+        ...(editing && { gstRate: line.gstRate }),
+        ...(line.kept && { sku: line.kept.sku, packSize: line.kept.packSize, mrp: line.kept.mrp, buyPrice: line.kept.buyPrice }),
+      })),
     });
   };
-  return <ModalShell wide eyebrow="BILLING" title="New bill" description="Type the buyer, pick or type each product, and use the GST switch to choose a GST or non-GST bill." error={error} close={close}>
-    {withGst && !settings?.gstin && <div className="bill-warning">Your GSTIN is not set yet — add it in <b>Business settings</b> so it prints on the bill.</div>}
+  const amountLabel = !withGst ? 'Amount' : pricesIncludeGst ? 'Amount (incl. GST)' : 'Amount + GST';
+  return <ModalShell wide eyebrow="BILLING" title={editing ? `Edit ${invoice.invoiceNumber}` : 'New bill'} description={editing ? `Change the buyer, date or items. The bill number stays the same${pricesIncludeGst ? ', and prices on this bill include GST' : ''}.` : 'Type the buyer, pick or type each product, and use the GST switch to choose a GST or non-GST bill.'} error={error} close={close}>
+    {!editing && withGst && !settings?.gstin && <div className="bill-warning">Your GSTIN is not set yet — add it in <b>Business settings</b> so it prints on the bill.</div>}
     <form onSubmit={submit}>
       <div className="bill-layout">
         <div className="bill-main">
@@ -306,7 +324,7 @@ export function BillForm({ products = [], customers = [], settings, initialCusto
               {priced.map((line, index) => <div className={`bill-item${line.ready ? '' : ' empty'}`} key={line.key}>
                 <div className="bill-item-name">
                   <input className="bill-name-input" list="bill-products" aria-label={`Product name for item ${index + 1}`} value={lines[index].name} placeholder="Type or pick a product…" onChange={(e) => setName(lines[index], e.target.value)} />
-                  {line.product ? <small>{[withGst && `HSN ${line.product.hsn || '—'}`, `SKU ${line.product.sku}`, line.product.mrp && `MRP ${money(line.product.mrp)}`].filter(Boolean).join(' · ')} · <span className={packsInStock(line.product) ? '' : 'out'}>{packsInStock(line.product)} in stock</span></small> : line.ready ? <small>Custom item{withGst ? <> · HSN <input className="bill-hsn-input" aria-label={`HSN code for item ${index + 1}`} inputMode="numeric" maxLength={8} placeholder="e.g. 3924" value={lines[index].hsn} onChange={(e) => setLine(line.key, { hsn: e.target.value.replace(/\D/g, '') })} /></> : ' — not linked to inventory.'}</small> : <small>Type any name, or pick from your products.</small>}
+                  {line.kept ? <small>{[line.kept.sku && `SKU ${line.kept.sku}`, withGst && `GST ${line.gstRate}%`].filter(Boolean).join(' · ')}{withGst && <> · HSN <input className="bill-hsn-input" aria-label={`HSN code for item ${index + 1}`} inputMode="numeric" maxLength={8} placeholder="e.g. 3924" value={lines[index].hsn} onChange={(e) => setLine(line.key, { hsn: e.target.value.replace(/\D/g, '') })} /></>}</small> : line.product ? <small>{[withGst && `HSN ${line.product.hsn || '—'}`, `SKU ${line.product.sku}`, line.product.mrp && `MRP ${money(line.product.mrp)}`].filter(Boolean).join(' · ')} · <span className={packsInStock(line.product) ? '' : 'out'}>{packsInStock(line.product)} in stock</span></small> : line.ready ? <small>Custom item{withGst ? <> · HSN <input className="bill-hsn-input" aria-label={`HSN code for item ${index + 1}`} inputMode="numeric" maxLength={8} placeholder="e.g. 3924" value={lines[index].hsn} onChange={(e) => setLine(line.key, { hsn: e.target.value.replace(/\D/g, '') })} /></> : ' — not linked to inventory.'}</small> : <small>Type any name, or pick from your products.</small>}
                 </div>
                 <div className="bill-item-num"><small>Qty</small>
                   <div className="qty-stepper">
@@ -316,20 +334,20 @@ export function BillForm({ products = [], customers = [], settings, initialCusto
                   </div>
                 </div>
                 <div className="bill-item-num"><small>Price <b className="req">*</b></small><div className="price-input"><IndianRupee size={11} /><input type="number" min="0" step="0.01" inputMode="decimal" aria-label="Price" value={lines[index].price} placeholder="Enter price" onChange={(e) => setLine(line.key, { price: e.target.value })} /></div></div>
-                <div className="bill-item-num total"><small>{withGst ? 'Amount + GST' : 'Amount'}</small>{money(lineAmounts(line.price || 0, line.quantity || 0, line.gstRate, true).total)}</div>
+                <div className="bill-item-num total"><small>{amountLabel}</small>{money(lineAmounts(line.price || 0, line.quantity || 0, line.gstRate, gstOnTop).total)}</div>
                 <button type="button" className="bill-item-remove" aria-label={`Remove item ${index + 1}`} disabled={lines.length === 1} onClick={() => setLines(lines.filter((l) => l.key !== line.key))}><Trash2 size={14} /></button>
               </div>)}
             </div>
             <button type="button" className="bill-add-line" onClick={() => setLines([...lines, newLine()])}><Plus size={14} /> Add another item</button>
-            <p className="form-note">Making a bill here does not change stock. To reduce stock, record a sale and bill it from “Ready to bill”.</p>
+            <p className="form-note">{editing ? 'Editing a bill does not change stock.' : <>Making a bill here does not change stock. To reduce stock, record a sale and bill it from “Ready to bill”.</>}</p>
           </section>
         </div>
         <aside className="bill-side">
-          <GstSwitch on={withGst} onChange={setWithGst} />
+          <GstSwitch on={withGst} onChange={setWithGst} disabled={editing} note={editing ? (withGst ? (pricesIncludeGst ? 'GST bill · prices include GST' : 'GST bill · GST added to prices') : 'Bill without GST') : ''} />
           <TotalsCard totals={totals} interState={interState} withGst={withGst} />
         </aside>
       </div>
-      <Footer busy={busy} close={close} submit={`Create ${withGst ? 'GST bill' : 'bill'} · ${money(totals.grandTotal)}`} disabled={Boolean(hint)} hint={hint} />
+      <Footer busy={busy} close={close} submit={editing ? `Save changes · ${money(totals.grandTotal)}` : `Create ${withGst ? 'GST bill' : 'bill'} · ${money(totals.grandTotal)}`} disabled={Boolean(hint)} hint={hint} />
     </form>
   </ModalShell>;
 }
@@ -337,7 +355,7 @@ export function BillForm({ products = [], customers = [], settings, initialCusto
 const currentMonth = () => localDate().slice(0, 7);
 const monthOf = (value) => { const d = new Date(value); return Number.isNaN(d.getTime()) ? '' : new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 7); };
 
-export function Invoices({ invoices, sales = [], customers = [], loading, onOpen, onDelete, onCreate, openSettings, openSalesReport, openCustomer, openBill, onEditCustomer, onDeleteCustomer }) {
+export function Invoices({ invoices, sales = [], customers = [], loading, onOpen, onEdit, onDelete, onCreate, openSettings, openSalesReport, openCustomer, openBill, onEditCustomer, onDeleteCustomer }) {
   const [tab, setTab] = useState('invoices');
   const [query, setQuery] = useState('');
   const invoiced = new Set(invoices.map((invoice) => String(invoice.sale)));
@@ -380,7 +398,7 @@ export function Invoices({ invoices, sales = [], customers = [], loading, onOpen
         <td className="num">{money(invoice.totals?.taxableValue)}</td>
         <td className="num">{invoice.billType === 'plain' ? '—' : money(invoice.totals?.tax)}</td>
         <td className="num strong-cell">{money(invoice.totals?.grandTotal)}</td>
-        <td onClick={(e) => e.stopPropagation()}><div className="invoice-row-actions"><button className="button secondary" type="button" onClick={() => onOpen(invoice)}><FileText size={14} /> View</button><button className="button secondary" type="button" onClick={() => onOpen(invoice, true)}><Printer size={14} /> Print</button><button className="report-delete-button" type="button" title="Delete invoice" aria-label={`Delete invoice ${invoice.invoiceNumber}`} onClick={() => onDelete(invoice)}><Trash2 size={14} /></button></div></td>
+        <td onClick={(e) => e.stopPropagation()}><div className="invoice-row-actions"><button className="button secondary" type="button" onClick={() => onOpen(invoice)}><FileText size={14} /> View</button><button className="button secondary" type="button" onClick={() => onOpen(invoice, true)}><Printer size={14} /> Print</button><button className="button secondary" type="button" onClick={() => onEdit(invoice)}><Pencil size={14} /> Edit</button><button className="report-delete-button" type="button" title="Delete invoice" aria-label={`Delete invoice ${invoice.invoiceNumber}`} onClick={() => onDelete(invoice)}><Trash2 size={14} /></button></div></td>
       </tr>)}</tbody></table></div>
         : <EmptyBlock icon={Receipt} title={q ? 'No matching invoices' : 'No invoices yet'} copy={q ? 'Try a different number, name, or phone.' : 'Create your first GST bill — it takes under a minute.'} action={q ? null : <button className="button primary" onClick={() => openBill()}><Plus size={14} /> New bill</button>} />)}
 
@@ -409,7 +427,7 @@ function EmptyBlock({ icon: Icon, title, copy, action }) {
   return <div className="empty-state"><div className="empty-icon"><Icon size={21} /></div><strong>{title}</strong><p>{copy}</p>{action}</div>;
 }
 
-export function InvoiceView({ invoice, close }) {
+export function InvoiceView({ invoice, close, onEdit }) {
   useEffect(() => {
     const onKeyDown = (event) => { if (event.key === 'Escape') close(); };
     window.addEventListener('keydown', onKeyDown);
@@ -426,7 +444,7 @@ export function InvoiceView({ invoice, close }) {
     return () => clearTimeout(timer);
   }, [invoice._id]); // eslint-disable-line react-hooks/exhaustive-deps
   const { seller = {}, customer = {}, totals = {}, interState } = invoice;
-  if (invoice.billType === 'plain') return <PlainBillView invoice={invoice} close={close} />;
+  if (invoice.billType === 'plain') return <PlainBillView invoice={invoice} close={close} onEdit={onEdit} />;
   const rateGroups = Object.values(invoice.items.reduce((groups, item) => {
     const group = groups[item.gstRate] ||= { gstRate: item.gstRate, taxableValue: 0, cgst: 0, sgst: 0, igst: 0 };
     ['taxableValue', 'cgst', 'sgst', 'igst'].forEach((key) => { group[key] += item[key]; });
@@ -438,7 +456,7 @@ export function InvoiceView({ invoice, close }) {
   return <div className="invoice-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) close(); }}>
     <div className="invoice-toolbar">
       <div className="inv-toolbar-title"><strong>{invoice.invoiceNumber}</strong><span>{customer.name} · {money(totals.grandTotal)}</span></div>
-      <div><button className="button primary" onClick={() => window.print()}><Printer size={15} /> Print / Save PDF</button><button className="button secondary" onClick={close}><X size={15} /> Close</button></div>
+      <div>{onEdit && <button className="button secondary" onClick={() => onEdit(invoice)}><Pencil size={15} /> Edit</button>}<button className="button primary" onClick={() => window.print()}><Printer size={15} /> Print / Save PDF</button><button className="button secondary" onClick={close}><X size={15} /> Close</button></div>
     </div>
     <article className="invoice-sheet">
       <header className="inv-header">
@@ -504,14 +522,14 @@ function Signature({ seller }) {
 }
 
 // Printed layout for a bill without GST: no tax columns, no GSTINs.
-function PlainBillView({ invoice, close }) {
+function PlainBillView({ invoice, close, onEdit }) {
   const { seller = {}, customer = {}, totals = {} } = invoice;
   const quantity = invoice.items.reduce((sum, item) => sum + item.quantity, 0);
   const subtotal = invoice.items.reduce((sum, item) => sum + item.total, 0);
   return <div className="invoice-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) close(); }}>
     <div className="invoice-toolbar">
       <div className="inv-toolbar-title"><strong>{invoice.invoiceNumber}</strong><span>{customer.name} · {money(totals.grandTotal)}</span></div>
-      <div><button className="button primary" onClick={() => window.print()}><Printer size={15} /> Print / Save PDF</button><button className="button secondary" onClick={close}><X size={15} /> Close</button></div>
+      <div>{onEdit && <button className="button secondary" onClick={() => onEdit(invoice)}><Pencil size={15} /> Edit</button>}<button className="button primary" onClick={() => window.print()}><Printer size={15} /> Print / Save PDF</button><button className="button secondary" onClick={close}><X size={15} /> Close</button></div>
     </div>
     <article className="invoice-sheet">
       <header className="inv-header">

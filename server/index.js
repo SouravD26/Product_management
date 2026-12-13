@@ -512,6 +512,83 @@ app.get('/api/invoices/:id', asyncRoute(async (req, res) => {
   res.json(invoice);
 }));
 
+// Works out tax and line totals for a bill. With gstOnTop the price is before GST; otherwise it includes GST.
+const priceBillLines = (lines, { interState, gstOnTop }) => lines.map((item) => {
+  const { quantity } = item;
+  if (quantity <= 0) return null;
+  const gross = round(item.price * quantity);
+  const gstRate = Number(item.gstRate || 0);
+  const taxableValue = gstOnTop ? gross : round(gross / (1 + gstRate / 100));
+  const tax = gstOnTop ? round(gross * gstRate / 100) : round(gross - taxableValue);
+  const total = gstOnTop ? round(gross + tax) : gross;
+  const half = round(tax / 2);
+  return {
+    name: item.name, sku: item.sku, hsn: item.hsn, packSize: item.packSize, quantity, gstRate, total,
+    price: item.price, mrp: Number(item.mrp || item.price), buyPrice: item.buyPrice,
+    rate: round(taxableValue / quantity), taxableValue,
+    cgst: interState ? 0 : half, sgst: interState ? 0 : round(tax - half), igst: interState ? tax : 0,
+  };
+}).filter(Boolean);
+const billTotals = (items) => {
+  const sum = (key) => round(items.reduce((total, item) => total + item[key], 0));
+  const exact = sum('total');
+  const grandTotal = Math.round(exact);
+  return {
+    taxableValue: sum('taxableValue'), cgst: sum('cgst'), sgst: sum('sgst'), igst: sum('igst'),
+    tax: round(sum('cgst') + sum('sgst') + sum('igst')), roundOff: round(grandTotal - exact), grandTotal,
+  };
+};
+const optionalNumber = (value) => value === '' || value == null || !(Number(value) >= 0) ? undefined : Number(value);
+
+// Edits an issued bill. The bill number, bill type, seller details and sale link stay as they were;
+// the buyer, date and items are replaced and the tax is worked out again.
+app.put('/api/invoices/:id', asyncRoute(async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ message: 'Invoice not found.' });
+  const invoice = await Invoice.findById(req.params.id);
+  if (!invoice) return res.status(404).json({ message: 'Invoice not found.' });
+  const { customer = {}, invoiceDate } = req.body;
+  const plain = invoice.billType === 'plain';
+  if (!String(customer.name || '').trim()) return res.status(400).json({ message: 'Enter the customer name.' });
+  if (!plain && customer.gstin && !/^[0-9]{2}[A-Z0-9]{13}$/i.test(String(customer.gstin).trim())) return res.status(400).json({ message: 'Customer GSTIN must be 15 characters.' });
+  const date = invoiceDate ? new Date(invoiceDate) : invoice.invoiceDate;
+  if (Number.isNaN(date.getTime())) return res.status(400).json({ message: 'Enter a valid invoice date.' });
+  // The financial year is part of the bill number, so the date has to stay inside it.
+  const fy = financialYear(invoice.invoiceDate);
+  if (financialYear(date) !== fy) return res.status(400).json({ message: `The bill date must stay in financial year ${fy}, because the bill number belongs to that year.` });
+  if (!Array.isArray(req.body.items) || !req.body.items.length) return res.status(400).json({ message: 'Add at least one product to the bill.' });
+
+  const lines = [];
+  for (const requested of req.body.items) {
+    const product = mongoose.isValidObjectId(requested.productId) ? await Product.findById(requested.productId).lean() : null;
+    const name = String(requested.name || product?.name || '').trim().slice(0, 200);
+    const quantity = Number(requested.quantity);
+    const price = Number(requested.price);
+    const gstRate = plain ? 0 : Number(requested.gstRate ?? 0);
+    if (!name) return res.status(400).json({ message: 'Enter a product name for every line.' });
+    if (!Number.isInteger(quantity) || quantity < 1) return res.status(400).json({ message: 'Quantities must be whole numbers greater than zero.' });
+    if (requested.price === '' || requested.price == null || !(price >= 0)) return res.status(400).json({ message: 'Enter a price for every item.' });
+    if (!(gstRate >= 0 && gstRate <= 28)) return res.status(400).json({ message: 'GST rate must be between 0 and 28%.' });
+    lines.push(product
+      ? { name: product.name, sku: product.sku, hsn: plain ? '' : product.hsn, packSize: product.packSize, gstRate, quantity, price, mrp: product.mrp, buyPrice: product.buyPrice }
+      // Lines kept from the original bill carry their snapshot (SKU, pack size, MRP, cost) back with them.
+      : {
+        name, sku: String(requested.sku || '').slice(0, 60), hsn: plain ? '' : String(requested.hsn || '').replace(/\D/g, '').slice(0, 8),
+        packSize: Math.max(1, Number.parseInt(requested.packSize, 10) || 1), gstRate, quantity, price,
+        mrp: optionalNumber(requested.mrp) ?? price, buyPrice: optionalNumber(requested.buyPrice),
+      });
+  }
+  const interState = !plain && Boolean(invoice.seller?.state && customer.state && invoice.seller.state !== customer.state);
+  const items = priceBillLines(lines, { interState, gstOnTop: req.body.gstOnTop === true });
+  invoice.set({
+    invoiceDate: date, interState, items, totals: billTotals(items),
+    customer: plain
+      ? { name: customer.name, address: customer.address, phone: customer.phone, gstin: '', state: '' }
+      : { name: customer.name, address: customer.address, gstin: customer.gstin, state: customer.state, phone: customer.phone },
+  });
+  await invoice.save();
+  res.json(invoice.toObject());
+}));
+
 app.post('/api/invoices', asyncRoute(async (req, res) => {
   const { saleId, customer = {}, invoiceDate } = req.body;
   // 'plain' bills carry no GST: no GSTIN, no tax split, and their own number series.
@@ -568,31 +645,9 @@ app.post('/api/invoices', asyncRoute(async (req, res) => {
   // Selling prices are GST-inclusive, so the taxable value is backed out of each line total.
   // The New bill form sends prices before GST instead (gstOnTop), and GST is added to them.
   const gstOnTop = !saleId && req.body.gstOnTop === true;
-  const items = lines.map((item) => {
-    const { quantity } = item;
-    if (quantity <= 0) return null;
-    const gross = round(item.price * quantity);
-    const gstRate = Number(item.gstRate || 0);
-    const taxableValue = gstOnTop ? gross : round(gross / (1 + gstRate / 100));
-    const tax = gstOnTop ? round(gross * gstRate / 100) : round(gross - taxableValue);
-    const total = gstOnTop ? round(gross + tax) : gross;
-    const half = round(tax / 2);
-    return {
-      name: item.name, sku: item.sku, hsn: item.hsn, packSize: item.packSize, quantity, gstRate, total,
-      price: item.price, mrp: Number(item.mrp || item.price), buyPrice: item.buyPrice,
-      rate: round(taxableValue / quantity), taxableValue,
-      cgst: interState ? 0 : half, sgst: interState ? 0 : round(tax - half), igst: interState ? tax : 0,
-    };
-  }).filter(Boolean);
+  const items = priceBillLines(lines, { interState, gstOnTop });
   if (!items.length) return res.status(400).json({ message: 'Every item in this sale has been returned, so there is nothing to bill.' });
-
-  const sum = (key) => round(items.reduce((total, item) => total + item[key], 0));
-  const exact = sum('total');
-  const grandTotal = Math.round(exact);
-  const totals = {
-    taxableValue: sum('taxableValue'), cgst: sum('cgst'), sgst: sum('sgst'), igst: sum('igst'),
-    tax: round(sum('cgst') + sum('sgst') + sum('igst')), roundOff: round(grandTotal - exact), grandTotal,
-  };
+  const totals = billTotals(items);
   const fy = financialYear(date);
   const counter = await Counter.findOneAndUpdate({ _id: `${billType === 'plain' ? 'bill' : 'invoice'}-${fy}` }, { $inc: { seq: 1 } }, { upsert: true, new: true });
   const prefix = seller.invoicePrefix || 'AE';
