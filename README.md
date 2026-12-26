@@ -23,6 +23,7 @@ The repository includes a Vercel serverless API entry point and builds the React
 ## Features
 
 - **Inventory:** manage product images, names, SKUs, HSN codes, categories, stock in individual units, pack sizes from one to four, prices and costs per pack, desired profit, commission, GST, delivery, packaging, other spend, and return assumptions. Product images are resized in the browser and stored in MongoDB.
+- **Product labels:** print QR + barcode labels from the Inventory list (Label button on each product). Each label shows the shop name, product, MRP incl. of all taxes, optional batch and packed date, a QR code with the product details and a Code 128 barcode of the SKU. Sizes: 75 × 50 mm roll, 50 × 25 mm roll, or an A4 sheet of 21.
 - **Pricing:** calculate a suggested selling price from desired profit, GST-inclusive selling price assumptions, commission, delivery, packaging, additional spend, and expected returns.
 - **Sales and returns:** record each sale with its marketplace (Flipkart, Amazon, Meesho, or Other) and sale date. Stock is reduced by the number of individual units in each pack. Processing a return updates the original sale and restores those units.
 - **Sales calendar:** view products sold by date and marketplace; select a day to see its orders and quantities.
